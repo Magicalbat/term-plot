@@ -1362,6 +1362,88 @@ static tp_string8 _tp_str8_copy(_tp_arena* arena, tp_string8 str) {
     return out;
 }
 
+static tp_string8 _tp_str8_substr(tp_string8 base, tp_u64 start, tp_u64 end) {
+    end = _TP_MIN(base.size, end);
+    start = _TP_MIN(end, start);
+
+    return (tp_string8) {
+        .str = base.str + start,
+        .size = end - start
+    };
+}
+
+// Returns the first index of the character `c` in the string, or `str.size` if
+// the character is not in the string
+//
+// Only works with ASCII strings
+static tp_u64 _tp_str8_index(tp_string8 str, tp_u8 c) {
+    tp_u64 i = 0;
+
+    for (; i < str.size; i++) {
+        if (str.str[i] == c) { break; }
+    }
+
+    return i;
+}
+
+// Given a string longer than `draw_width`, this function tries to find a space
+// at which to break the line nicely
+//
+// Only works with ASCII strings and `draw_width` >= 1
+static tp_u64 _tp_str8_break_pos(tp_string8 line, tp_u32 draw_width) {
+    tp_u64 width = _TP_MIN(line.size, draw_width);
+
+    for (
+        tp_i64 candidate_pos = (tp_i64)width - 1;
+        candidate_pos >= 0;
+        candidate_pos--
+    ) {
+        if (line.str[candidate_pos] == ' ') {
+            return (tp_u64)candidate_pos;
+        }
+    }
+
+    return width > 0 ? width - 1 : 0;
+}
+
+// Returns a substring of `str` such that it has been scrolled `scroll` rows
+// vertically on a display area of `draw_width` columns
+//
+// Writes actual lines found to `scroll_in_out` so that this function can be 
+// used to measure the height of ASCII text as well
+//
+// Only works with ASCII strings using '\n' as newlines
+static tp_string8 _tp_str8_scroll_substr(
+    tp_string8 text, tp_u32* scroll_in_out, tp_u32 draw_width
+) {
+    tp_u32 offset = 0;
+    tp_u64 end = 0;
+
+    // Loops once per visual line in `text`
+    for (
+        tp_u64 start = 0;
+        offset < *scroll_in_out && text.size > 0;
+        offset++, start = end + 1,
+        text = _tp_str8_substr(text, start, text.size)
+    ) {
+        // Try to find an `end` pos that completes the visual line
+        end = _tp_str8_index(text, '\n');
+
+        if (end > draw_width) {
+            end = _tp_str8_break_pos(text, draw_width);
+            //end = end > 0 ? end - 1 : 0;
+        }
+    }
+
+    // This means the maximum scroll still shows on line
+    if (text.size == 0 && offset > 0) {
+        offset--;
+    }
+
+    *scroll_in_out = offset;
+    return text;
+}
+
 // Note(Ian) I know there are a million things incorrect with assuming the
 // number of codepoints is the width of a string of text, but I am not about to
 // put half of HarfBuzz in the silly terminal plotting library to accurately 
@@ -1794,6 +1876,10 @@ void tp_plot_lines(
 // Used for figure and axes titles
 #define _TP_TITLE_ROWS 2
 
+// Percent of terminal size that will pad on each side
+// Value between 0 and 0.5
+#define _TP_HELP_PADDING 0.1f
+
 typedef struct {
     // Total drawable area
     // Stored row-major, only the first (fig->subplot_rows * fig->subplot_cols)
@@ -1804,6 +1890,9 @@ typedef struct {
     // Stored row-major, only the first (fig->subplot_rows * fig->subplot_cols)
     // elements are used
     _tp_rect_u32 graphable[TP_MAX_SUBPLOTS];
+
+    _tp_rect_u32 help_area;
+    _tp_rect_u32 help_text;
 } _tp_fig_layout;
 
 typedef struct {
@@ -1853,7 +1942,9 @@ static _tp_fixed_size _tp_axes_fixed_size(
 // 
 // Returns true if there is enough space
 static tp_b32 _tp_layout_axes(
-    tp_figure* fig, _tp_fig_layout* layout, _tp_rect_u32 draw_area
+    tp_figure* fig, _tp_fig_layout* layout,
+    _tp_rect_u32 fig_area,
+    tp_b32 interactive, _tp_rect_u32 total_area
 ) {
     tp_u32 fixed_x = 2 * fig->margin + (fig->subplot_cols - 1) * fig->padding;
     tp_u32 fixed_y = 2 * fig->margin + (fig->subplot_rows - 1) * fig->padding;
@@ -1862,12 +1953,12 @@ static tp_b32 _tp_layout_axes(
         fixed_y += _TP_TITLE_ROWS; 
     }
 
-    if (draw_area.w <= fixed_x || draw_area.h <= fixed_y) {
+    if (fig_area.w <= fixed_x || fig_area.h <= fixed_y) {
         return _TP_FALSE;
     }
 
-    tp_u32 remaining_width = draw_area.w - fixed_x;
-    tp_u32 remaining_height = draw_area.h - fixed_y;
+    tp_u32 remaining_width = fig_area.w - fixed_x;
+    tp_u32 remaining_height = fig_area.h - fixed_y;
 
     _tp_fixed_size fixed_sizes[TP_MAX_SUBPLOT_ROWS * TP_MAX_SUBPLOT_COLS];
 
@@ -1948,8 +2039,8 @@ static tp_b32 _tp_layout_axes(
             tp_u32 idx = col + row * fig->subplot_cols;
 
             layout->drawable[idx] = (_tp_rect_u32){
-                .x = cur_x + draw_area.x,
-                .y = cur_y + draw_area.y,
+                .x = cur_x + fig_area.x,
+                .y = cur_y + fig_area.y,
                 .w = widths[col],
                 .h = heights[row],
             };
@@ -1957,8 +2048,8 @@ static tp_b32 _tp_layout_axes(
             _tp_fixed_size fs = fixed_sizes[idx];
             
             layout->graphable[idx] = (_tp_rect_u32){
-                .x = cur_x + draw_area.x + fs.left,
-                .y = cur_y + draw_area.y + fs.top,
+                .x = cur_x + fig_area.x + fs.left,
+                .y = cur_y + fig_area.y + fs.top,
                 .w = widths[col] - (fs.left + fs.right),
                 .h = heights[row] - (fs.top + fs.bottom),
             };
@@ -1967,6 +2058,28 @@ static tp_b32 _tp_layout_axes(
         }
 
         cur_x += widths[col] + fig->padding;
+    }
+
+    if (interactive) {
+        tp_f32 help_fraction = 1.0f - 2.0f * _TP_HELP_PADDING;
+
+        layout->help_area = (_tp_rect_u32){
+            .x = total_area.x + (tp_u32)((tp_f32)total_area.w * _TP_HELP_PADDING),
+            .y = total_area.y + (tp_u32)((tp_f32)total_area.h * _TP_HELP_PADDING),
+            .w = (tp_u32)((tp_f32)total_area.w * help_fraction),
+            .h = (tp_u32)((tp_f32)total_area.h * help_fraction),
+        };
+
+        if (layout->help_area.w <= 4 || layout->help_area.h <= 2) { 
+            return _TP_FALSE;
+        }
+
+        layout->help_text = (_tp_rect_u32){
+            .x = layout->help_area.x + 2,
+            .y = layout->help_area.y + 1,
+            .w = layout->help_area.w - 4,
+            .h = layout->help_area.h - 2,
+        };
     }
 
     return _TP_TRUE;
@@ -3100,7 +3213,9 @@ tp_string8 tp_render_utf8(
     );
 
     _tp_fig_layout layout;
-    if (!_tp_layout_axes(fig, &layout, draw_area)) {
+    if (!_tp_layout_axes(
+        fig, &layout, draw_area, _TP_FALSE, (_tp_rect_u32){ 0 }
+    )) {
         TP_WARN(
             "[term-plot Warning] "
             "Failed to layout figure, expand figure size to properly render\n"
@@ -3155,7 +3270,9 @@ void tp_show(tp_figure* fig, tp_b32 trailing_newline) {
     );
 
     _tp_fig_layout layout;
-    if (!_tp_layout_axes(fig, &layout, draw_area)) {
+    if (!_tp_layout_axes(
+        fig, &layout, draw_area, _TP_FALSE, (_tp_rect_u32){ 0 }
+    )) {
         TP_WARN(
             "[term-plot Warning] "
             "Failed to layout figure, expand figure size to properly render\n"
@@ -3538,6 +3655,10 @@ typedef struct {
 
     tp_u32 focus_row;
     tp_u32 focus_col;
+
+    tp_u32 help_scroll;
+
+    tp_b32 draw_focus;
 } _tp_interact_context;
 
 // Zooms in or out of a given subplot
@@ -3577,10 +3698,15 @@ static void _tp_interact_dispatch_normal(
 ) {
     if (event->kind == _TP_EVENT_KEY_ACTION) {
         *should_draw = _TP_TRUE;
+        interact->draw_focus = _TP_TRUE;
 
         switch (event->key_action) {
             case _TP_KEY_ACTION_HELP:
                 interact->mode = _TP_IMODE_HELP;
+                break;
+
+            case _TP_KEY_ACTION_CANCEL:
+                interact->draw_focus = _TP_FALSE;
                 break;
 
             case _TP_KEY_ACTION_UP: 
@@ -3649,23 +3775,116 @@ static void _tp_interact_dispatch_normal(
             // Going from using the keyboard to using the mouse, redraw to get
             // rid of the focus highlight
             *should_draw = _TP_TRUE;
+            interact->draw_focus = _TP_FALSE;
         }
     }
 }
+
+static const tp_string8 _tp_help_text = TP_STR8(
+    "Help Menu (exit menu with Escape)\n"
+    "---------------------------------\n"
+    "\n"
+    "Keyboard Input\n"
+    "-\n"
+    "\n"
+    "q      - Quit\n"
+    "?      - Help\n"
+    "Escape - Cancel / Back\n"
+    "\n"
+    "The arrows keys and hjkl serve as the primary navigation buttons. In normal "
+    "mode, they shift navigate which subplot is currently selected. In pan mode, "
+    "they shift the view. In zoom mode, they are used to move the bounds of the "
+    "desired zoom box. In help mode, j/k + down/up will scroll.\n"
+    "\n"
+    "Holding CTRL and pressing one of the arrow keys or shift and hjkl will perform"
+    "a jump navigation. In normal mode, this goes to the furthest subplot in the "
+    "desired direction. In pan and zoom mode, these simply move in larger increments.\n"
+    "\n"
+    "i - Transiently zoom in on focused subplot\n"
+    "o - Transiently zoom out on focused subplot\n"
+    "I - Transiently big zoom in on focused subplot\n"
+    "O - Transiently big zoom out on focused subplot\n"
+    "r - Reset view of current subplot\n"
+    "\n"
+    "p - Toggles pan mode\n"
+    "z - Toggle through zoom mode. After the first z press, you will have a cursor "
+    "in the subplot that you can move with the navigation keys. Pressing z again will "
+    "confirm one corner of the zoom box and allow you to navigate for the other corner. "
+    "Pressing z a third time will confirm the zoom and set you back to normal mode. You "
+    "can press Esc at any time to cancel the zoom.\n"
+    "\n"
+    "Mouse Input\n"
+    "-\n"
+    "\n"
+    "You can click and drag to temporarily pan a subplot, and you can scroll in and out "
+    "to temporarily zoom on any subplot. Using any mouse input will immediately kick "
+    "you back to normal mode (unless you are in help mode), regardless of your previous "
+    "state. You can also use the mouse to scroll the help menu."
+);
+
+static const tp_rgb8 _tp_help_bg = { 0x10, 0x10, 0x10 };
+static const tp_rgb8 _tp_help_border = { 0x30, 0x30, 0x30 };
 
 static void _tp_interact_dispatch_help(
     _tp_event* event, _tp_interact_context* interact,
     const tp_figure* fig, _tp_draw_context* draw_context,
     const _tp_fig_layout* layout, tp_b32* should_draw
 ) {
+    tp_b8 scroll_up = _TP_FALSE, scroll_down = _TP_FALSE;
+
     if (event->kind == _TP_EVENT_KEY_ACTION) {
         switch (event->key_action) {
             case _TP_KEY_ACTION_CANCEL: 
                 interact->mode = _TP_IMODE_NORMAL;
                 break;
 
+            case _TP_KEY_ACTION_UP: 
+                scroll_up = _TP_TRUE;
+                break;
+
+            case _TP_KEY_ACTION_DOWN: 
+                scroll_down = _TP_TRUE;
+                break;
+
+            case _TP_KEY_ACTION_HARD_UP:
+                *should_draw = _TP_TRUE;
+                interact->help_scroll = 0;
+                break;
+
+            case _TP_KEY_ACTION_HARD_DOWN:
+                *should_draw = _TP_TRUE;
+
+                interact->help_scroll = 0xffffffff;
+                // This clamps the scroll to the maximum
+                _tp_str8_scroll_substr(
+                    _tp_help_text, &interact->help_scroll,
+                    layout->help_text.w
+                );
+                break;
+
             default: break;
         }
+    }
+
+    if (event->kind == _TP_EVENT_SCROLL_UP) { scroll_up = _TP_TRUE; }
+    if (event->kind == _TP_EVENT_SCROLL_DOWN) { scroll_down = _TP_TRUE; }
+
+    if (scroll_up) {
+        *should_draw = _TP_TRUE;
+
+        interact->help_scroll = interact->help_scroll == 0 ? 
+            0 : interact->help_scroll - 1;
+    }
+
+    if (scroll_down) {
+        *should_draw = _TP_TRUE;
+
+        interact->help_scroll += 1;
+        // This clamps the scroll to the maximum
+        _tp_str8_scroll_substr(
+            _tp_help_text, &interact->help_scroll,
+            layout->help_text.w
+        );
     }
 }
 
@@ -3755,7 +3974,7 @@ static void _tp_draw_interact_ui(
     }
 
     if (interact->mode == _TP_IMODE_NORMAL) {
-        if (interact->last_event_kind == _TP_EVENT_KEY_ACTION) {
+        if (interact->draw_focus) {
             // Highlight focused subplot
             tp_u32 f_row = _TP_MIN(interact->focus_row, fig->subplot_rows);
             tp_u32 f_col = _TP_MIN(interact->focus_col, fig->subplot_cols);
@@ -3780,6 +3999,77 @@ static void _tp_draw_interact_ui(
                 }
             }
         }
+    } else if (interact->mode == _TP_IMODE_HELP) {
+        _tp_rect_u32 area = layout->help_area;
+        _tp_rect_u32 text_area = layout->help_text;
+
+        // Top/bottom border
+        for (tp_u32 lx = 0; lx < area.w; lx++) {
+            tp_u32 index0 = (area.x + lx) + (area.y) * dt->width;
+            tp_u32 index1 = (area.x + lx) + (area.y + area.h - 1) * dt->width;
+
+            dt->codepoints[index0] = ' ';
+            dt->bg_cols[index0] = _tp_help_border;
+            dt->fg_cols[index0] = (tp_rgb8){ 0xff, 0xff, 0xff };
+
+            dt->codepoints[index1] = ' ';
+            dt->bg_cols[index1] = _tp_help_border;
+            dt->fg_cols[index1] = (tp_rgb8){ 0xff, 0xff, 0xff };
+        }
+
+        // Left/right border
+        for (tp_u32 ly = 0; ly < area.h; ly++) {
+            tp_u32 index0 = (area.x) + (area.y + ly) * dt->width;
+            tp_u32 index1 = (area.x + area.w - 1) + (area.y + ly) * dt->width;
+
+            dt->codepoints[index0] = ' ';
+            dt->bg_cols[index0] = _tp_help_border;
+            dt->fg_cols[index0] = (tp_rgb8){ 0xff, 0xff, 0xff };
+
+            dt->codepoints[index1] = ' ';
+            dt->bg_cols[index1] = _tp_help_border;
+            dt->fg_cols[index1] = (tp_rgb8){ 0xff, 0xff, 0xff };
+        }
+
+        // Primary background
+        for (tp_u32 ly = 1; ly < area.h - 1; ly++) {
+            for (tp_u32 lx = 1; lx < area.w - 1; lx++) {
+                tp_u32 index = (area.x + lx) + (area.y + ly) * dt->width;
+                dt->codepoints[index] = ' ';
+                dt->bg_cols[index] = _tp_help_bg;
+                dt->fg_cols[index] = (tp_rgb8){ 0xff, 0xff, 0xff };
+            }
+        }
+
+        tp_string8 text = _tp_str8_scroll_substr(
+            _tp_help_text, &interact->help_scroll, text_area.w
+        );
+
+        tp_u32 ly = 0;
+        tp_u64 end = 0;
+        for (
+            tp_u64 start = 0;
+            ly < text_area.h && text.size > 0;
+            ly++, start = end + 1,
+            text = _tp_str8_substr(text, start, text.size)
+        ) {
+            end = _tp_str8_index(text, '\n');
+            tp_string8 line = _tp_str8_substr(text, 0, end);
+
+            if (end > text_area.w) {
+                end = _tp_str8_break_pos(text, text_area.w);
+
+                // end+1 to include the break character in this line
+                line = _tp_str8_substr(text, 0, end + 1);
+            }
+
+            for (tp_u32 lx = 0; lx < line.size; lx++) {
+                tp_u32 index = (text_area.x + lx) +
+                    (text_area.y + ly) * dt->width;
+
+                dt->codepoints[index] = line.str[lx];
+            }
+        }
     }
 }
 
@@ -3802,7 +4092,7 @@ void tp_show_interactive(tp_figure* fig) {
     }
 
     _tp_interact_context interact = {
-        .mode = _TP_IMODE_NORMAL
+        .mode = _TP_IMODE_NORMAL,
     };
 
     tp_enable_utf8_output();
@@ -3877,7 +4167,13 @@ void tp_show_interactive(tp_figure* fig) {
                 termsize_arena.arena, draw_size
             );
 
-            layout_valid = _tp_layout_axes(fig, &layout, fig_draw_area);
+            layout_valid = _tp_layout_axes(
+                fig, &layout, fig_draw_area,
+                _TP_TRUE, (_tp_rect_u32){
+                    .w = draw_size.width,
+                    .h = draw_size.height
+                }
+            );
         }
 
         if (!should_draw) { goto loop_end; }

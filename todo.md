@@ -29,8 +29,8 @@
         - [X] Interactive draw context and initial UI drawing
             - [X] Initial mode system and event handling
             - [X] Basic mode UI
+    - [X] Help menu
     - [ ] Panning
-    - [ ] Help menu
     - [ ] Zooming
         - [X] Transient keyboard zoom in/out
         - [ ] Scroll zoom in/out
