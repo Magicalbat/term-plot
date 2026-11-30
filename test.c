@@ -203,6 +203,9 @@ int main(void) {
         tp_setup_axes(fig, 1, 0, &(tp_axes_desc){
             .title = TP_STR8("Another one"),
 
+            .ymin = -0.5f * N,
+            .ymax = 1.5f * N,
+
             .xlabel = TP_STR8("this is the x axis"),
             .ylabel = TP_STR8("Colors"),
         });
