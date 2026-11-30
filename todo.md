@@ -31,9 +31,11 @@
             - [X] Basic mode UI
     - [X] Help menu
     - [ ] Panning
+        - [ ] Keyboard pan mode
+        - [ ] Mouse click+drag
     - [ ] Zooming
         - [X] Transient keyboard zoom in/out
-        - [ ] Scroll zoom in/out
+        - [X] Scroll zoom in/out
         - [ ] Keyboard box zoom mode
     - [X] Reset view
     - [X] Better nan/inf handling
