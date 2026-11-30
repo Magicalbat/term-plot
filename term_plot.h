@@ -3470,7 +3470,7 @@ static tp_b32 _tp_next_event(_tp_event* event) {
                 event->key_action = _TP_KEY_ACTION_ZOOM_MODE;
                 break;
 
-            case 'r':
+            case 'R':
                 event->key_action = _TP_KEY_ACTION_RESET_VIEW;
                 break;
 
@@ -3651,6 +3651,9 @@ typedef enum {
 typedef struct {
     _tp_interact_mode mode;
 
+    // Used for reset view action
+    _tp_axes_bounds orig_bounds[TP_MAX_SUBPLOTS];
+
     _tp_event_kind last_event_kind;
 
     tp_u32 focus_row;
@@ -3766,6 +3769,14 @@ static void _tp_interact_dispatch_normal(
                 );
                 break;
 
+            case _TP_KEY_ACTION_RESET_VIEW: {
+                tp_u32 frow = _TP_MIN(interact->focus_row, fig->subplot_rows);
+                tp_u32 fcol = _TP_MIN(interact->focus_col, fig->subplot_cols);
+                tp_u32 index = fcol + frow * fig->subplot_cols;
+
+                draw_context->bounds[index] = interact->orig_bounds[index];
+            } break;
+
             default:
                 *should_draw = _TP_FALSE;
                 break;
@@ -3804,7 +3815,7 @@ static const tp_string8 _tp_help_text = TP_STR8(
     "o - Transiently zoom out on focused subplot\n"
     "I - Transiently big zoom in on focused subplot\n"
     "O - Transiently big zoom out on focused subplot\n"
-    "r - Reset view of current subplot\n"
+    "R - Reset view of current subplot\n"
     "\n"
     "p - Toggles pan mode\n"
     "z - Toggle through zoom mode. After the first z press, you will have a cursor "
@@ -4094,6 +4105,12 @@ void tp_show_interactive(tp_figure* fig) {
     _tp_interact_context interact = {
         .mode = _TP_IMODE_NORMAL,
     };
+
+    // Cache original bounds
+    memcpy(
+        interact.orig_bounds, draw_context.bounds,
+        sizeof(interact.orig_bounds)
+    );
 
     tp_enable_utf8_output();
     _tp_term_write(TP_STR8(

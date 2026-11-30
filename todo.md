@@ -35,13 +35,14 @@
         - [X] Transient keyboard zoom in/out
         - [ ] Scroll zoom in/out
         - [ ] Keyboard box zoom mode
-    - [ ] Reset view + undo/redo
+    - [X] Reset view
     - [X] Better nan/inf handling
     - [ ] More extensive examples
         - [X] Something that updates live
         - [ ] Something with a lot of subplots
 
 - [ ] Future plans
+    - [ ] Undo/redo for view actions?
     - [ ] Other types of plots
         - [ ] Bar
         - [ ] Histogram
