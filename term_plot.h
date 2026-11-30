@@ -257,7 +257,6 @@ typedef uint64_t tp_u64;
 typedef tp_i8 tp_b8;
 typedef tp_i32 tp_b32;
 
-typedef float tp_f32;
 typedef double tp_f64;
 
 typedef struct {
@@ -646,6 +645,10 @@ typedef struct {
 typedef struct {
     tp_u32 start, size;
 } _tp_range_u32;
+
+typedef struct {
+    tp_f64 x, y;
+} _tp_v2_f64;
 
 static tp_u32 _tp_clz_u64(tp_u64 n) {
     if (n == 0) { return 64; }
@@ -2061,13 +2064,13 @@ static tp_b32 _tp_layout_axes(
     }
 
     if (interactive) {
-        tp_f32 help_fraction = 1.0f - 2.0f * _TP_HELP_PADDING;
+        tp_f64 help_fraction = 1.0 - 2.0 * _TP_HELP_PADDING;
 
         layout->help_area = (_tp_rect_u32){
-            .x = total_area.x + (tp_u32)((tp_f32)total_area.w * _TP_HELP_PADDING),
-            .y = total_area.y + (tp_u32)((tp_f32)total_area.h * _TP_HELP_PADDING),
-            .w = (tp_u32)((tp_f32)total_area.w * help_fraction),
-            .h = (tp_u32)((tp_f32)total_area.h * help_fraction),
+            .x = total_area.x + (tp_u32)((tp_f64)total_area.w * _TP_HELP_PADDING),
+            .y = total_area.y + (tp_u32)((tp_f64)total_area.h * _TP_HELP_PADDING),
+            .w = (tp_u32)((tp_f64)total_area.w * help_fraction),
+            .h = (tp_u32)((tp_f64)total_area.h * help_fraction),
         };
 
         if (layout->help_area.w <= 4 || layout->help_area.h <= 2) { 
@@ -2490,7 +2493,7 @@ static void _tp_expand_bounds(
 // Computes the bounds for each subplot in the figure and write the results to 
 // `draw_context`
 static void _tp_compute_bounds(
-    tp_figure* fig, _tp_draw_context* draw_context
+    const tp_figure* fig, _tp_draw_context* draw_context
 ) {
     for (tp_u32 i = 0; i < fig->subplot_rows * fig->subplot_cols; i++) {
         _tp_axes* axes = fig->axes + i;
@@ -2533,8 +2536,44 @@ static void _tp_compute_bounds(
     }
 }
 
+// For each of the bounds in the draw context, this function will ensure that
+// min < max for xmin, xmax, ymin, and ymax. It will also ensure all bounds are
+// finite
+static void _tp_ensure_bound_properties(
+    const tp_figure* fig, _tp_draw_context* context
+) {
+    for (tp_u32 row = 0; row < fig->subplot_rows; row++) {
+        for (tp_u32 col = 0; col < fig->subplot_cols; col++) {
+            tp_u32 index = col + row * fig->subplot_cols;
+            _tp_axes_bounds* bounds = context->bounds + index;
+
+            if (!isfinite(bounds->xmin) || !isfinite(bounds->xmax)) {
+                bounds->xmin = 0.0;
+                bounds->xmax = 1.0;
+            }
+
+            if (!isfinite(bounds->ymin) || !isfinite(bounds->ymax)) {
+                bounds->ymin = 0.0;
+                bounds->ymax = 1.0;
+            }
+
+            if (bounds->xmax < bounds->xmin) {
+                tp_f64 temp = bounds->xmin;
+                bounds->xmin = bounds->xmax;
+                bounds->xmax = temp;
+            }
+
+            if (bounds->ymax < bounds->ymin) {
+                tp_f64 temp = bounds->ymin;
+                bounds->ymin = bounds->ymax;
+                bounds->ymax = temp;
+            }
+        }
+    }
+}
+
 static void _tp_draw_context_init(
-    tp_figure* fig, _tp_draw_context* draw_context
+    const tp_figure* fig, _tp_draw_context* draw_context
 ) {
     memset(draw_context, 0, sizeof(_tp_draw_context));
 
@@ -2563,6 +2602,7 @@ static void _tp_draw_context_init(
     }
 
     _tp_compute_bounds(fig, draw_context);
+    _tp_ensure_bound_properties(fig, draw_context);
 }
 
 typedef struct {
@@ -3321,12 +3361,12 @@ void tp_show_and_end(tp_figure* fig, tp_b32 trailing_newline) {
 #if defined(_TP_PLAT_UNKNOWN)
 
 void tp_show_interactive(tp_figure* fig) {
-    (void)fig;
-
     TP_WARN(
         "[term-plot Warning] "
         "Unable to show figure interactively, unknown platform"
     );
+
+    tp_show(fig, _TP_TRUE);
 }
 
 #else 
@@ -3664,6 +3704,11 @@ typedef struct {
     tp_b32 draw_focus;
 } _tp_interact_context;
 
+#define _TP_INTERACT_LITTLE_ZOOM_IN 0.1
+#define _TP_INTERACT_LITTLE_ZOOM_OUT (-0.1/0.9)
+#define _TP_INTERACT_BIG_ZOOM_IN 0.25
+#define _TP_INTERACT_BIG_ZOOM_OUT (-0.25/0.75)
+
 // Zooms in or out of a given subplot
 // If `zoom_factor` is positive, this zooms in
 // If `zoom_factor` is negative, this zooms out
@@ -3678,14 +3723,55 @@ static void _tp_interact_zoom(
     _tp_axes_bounds* bounds = draw_context->bounds +
         (col + row * fig->subplot_cols);
 
-    tp_f64 xsize = zoom_factor / 2.0 * _TP_ABS(bounds->xmax - bounds->xmin);
-    tp_f64 ysize = zoom_factor / 2.0 * _TP_ABS(bounds->ymax - bounds->ymin);
+    tp_f64 xsize = zoom_factor / 2.0 * (bounds->xmax - bounds->xmin);
+    tp_f64 ysize = zoom_factor / 2.0 * (bounds->ymax - bounds->ymin);
 
     bounds->xmin += xsize;
     bounds->xmax -= xsize;
 
     bounds->ymin += ysize;
     bounds->ymax -= ysize;
+}
+
+// Finds the subplot that the mouse is over
+static tp_b32 _tp_overlapping_subplot(
+    tp_u32 mouse_x, tp_u32 mouse_y,
+    tp_u32* subplot_row, tp_u32* subplot_col,
+    const tp_figure* fig,
+    const _tp_fig_layout* layout
+) {
+    for (tp_u32 row = 0; row < fig->subplot_rows; row++) {
+        for (tp_u32 col = 0; col < fig->subplot_cols; col++) {
+            tp_u32 index = col + row * fig->subplot_cols;
+            _tp_rect_u32 r = layout->graphable[index];
+
+            if (
+                r.x <= mouse_x && mouse_x <= r.x + r.w &&
+                r.y <= mouse_y && mouse_y <= r.y + r.h
+            ) {
+                *subplot_row = row;
+                *subplot_col = col;
+
+                return _TP_TRUE;
+            }
+        }
+    }
+
+    return _TP_FALSE;
+}
+
+// Transform screen character coordinates to local subplot coordinates
+static _tp_v2_f64 _tp_screen_to_plot(
+    _tp_v2_f64 pos, _tp_rect_u32 graphable,
+    _tp_axes_bounds bounds
+) {
+    tp_f64 xsize = bounds.xmax - bounds.xmin;
+    tp_f64 ysize = bounds.ymax - bounds.ymin;
+
+    return (_tp_v2_f64){
+        bounds.xmin + (pos.x - graphable.x) * (xsize / graphable.w),
+        bounds.ymax - (pos.y - graphable.y) * (ysize / graphable.h),
+    };
 }
 
 typedef void (_tp_interact_dispatch_func)(
@@ -3747,25 +3833,29 @@ static void _tp_interact_dispatch_normal(
             case _TP_KEY_ACTION_ZOOM_IN: 
                 _tp_interact_zoom(
                     fig, draw_context,
-                    interact->focus_row, interact->focus_col, 0.1
+                    interact->focus_row, interact->focus_col,
+                    _TP_INTERACT_LITTLE_ZOOM_IN
                 );
                 break;
             case _TP_KEY_ACTION_ZOOM_OUT: 
                 _tp_interact_zoom(
                     fig, draw_context,
-                    interact->focus_row, interact->focus_col, -0.1/0.9
+                    interact->focus_row, interact->focus_col,
+                    _TP_INTERACT_LITTLE_ZOOM_OUT
                 );
                 break;
             case _TP_KEY_ACTION_ZOOM_IN_BIG: 
                 _tp_interact_zoom(
                     fig, draw_context,
-                    interact->focus_row, interact->focus_col, 0.25
+                    interact->focus_row, interact->focus_col,
+                    _TP_INTERACT_BIG_ZOOM_IN
                 );
                 break;
             case _TP_KEY_ACTION_ZOOM_OUT_BIG: 
                 _tp_interact_zoom(
                     fig, draw_context,
-                    interact->focus_row, interact->focus_col, -0.25/0.75
+                    interact->focus_row, interact->focus_col,
+                    _TP_INTERACT_BIG_ZOOM_OUT
                 );
                 break;
 
@@ -3781,14 +3871,71 @@ static void _tp_interact_dispatch_normal(
                 *should_draw = _TP_FALSE;
                 break;
         }
+    } else if (
+        event->kind == _TP_EVENT_SCROLL_DOWN ||
+        event->kind == _TP_EVENT_SCROLL_UP
+    ) {
+        tp_u32 subplot_row = 0, subplot_col = 0;
+
+        if (!_tp_overlapping_subplot(
+            event->mouse_x, event->mouse_y,
+            &subplot_row, &subplot_col,
+            fig, layout
+        )) {
+            goto cancel; 
+        };
+
+        interact->focus_row = subplot_row;
+        interact->focus_col = subplot_col;
+        *should_draw = _TP_TRUE;
+
+        tp_u32 subplot_index = subplot_col + subplot_row * fig->subplot_cols;
+
+        _tp_v2_f64 screen_mouse = {
+            (tp_f64)event->mouse_x + 0.5,
+            (tp_f64)event->mouse_y + 0.5
+        };
+
+        _tp_v2_f64 start_mouse = _tp_screen_to_plot(
+            screen_mouse,
+            layout->graphable[subplot_index],
+            draw_context->bounds[subplot_index]
+        );
+
+        _tp_interact_zoom(
+            fig, draw_context,
+            subplot_row, subplot_col,
+            event->kind == _TP_EVENT_SCROLL_DOWN ? 
+                _TP_INTERACT_LITTLE_ZOOM_OUT :
+                _TP_INTERACT_LITTLE_ZOOM_IN
+        );
+
+        _tp_v2_f64 end_mouse = _tp_screen_to_plot(
+            screen_mouse,
+            layout->graphable[subplot_index],
+            draw_context->bounds[subplot_index]
+        );
+
+        tp_f64 xoff = start_mouse.x - end_mouse.x;
+        tp_f64 yoff = start_mouse.y - end_mouse.y;
+
+        draw_context->bounds[subplot_index].xmin += xoff;
+        draw_context->bounds[subplot_index].xmax += xoff;
+        draw_context->bounds[subplot_index].ymin += yoff;
+        draw_context->bounds[subplot_index].ymax += yoff;
     } else if (event->kind != _TP_EVENT_UNKNOWN) {
         if (interact->last_event_kind == _TP_EVENT_KEY_ACTION) {
-            // Going from using the keyboard to using the mouse, redraw to get
-            // rid of the focus highlight
-            *should_draw = _TP_TRUE;
-            interact->draw_focus = _TP_FALSE;
+            goto cancel;
         }
     }
+
+    return;
+
+cancel:
+    // Going from using the keyboard to using the mouse, redraw to get
+    // rid of the focus highlight
+    *should_draw = _TP_TRUE;
+    interact->draw_focus = _TP_FALSE;
 }
 
 static const tp_string8 _tp_help_text = TP_STR8(
@@ -3841,6 +3988,8 @@ static void _tp_interact_dispatch_help(
     const tp_figure* fig, _tp_draw_context* draw_context,
     const _tp_fig_layout* layout, tp_b32* should_draw
 ) {
+    (void)fig; (void)draw_context;
+
     tp_b8 scroll_up = _TP_FALSE, scroll_down = _TP_FALSE;
 
     if (event->kind == _TP_EVENT_KEY_ACTION) {
@@ -4196,6 +4345,9 @@ void tp_show_interactive(tp_figure* fig) {
         if (!should_draw) { goto loop_end; }
 
         if (layout_valid) {
+            // Make sure that no user transformation messed with the bounds
+            _tp_ensure_bound_properties(fig, &draw_context);
+
             _tp_draw_target_clear(&draw_target);
 
             _tp_draw_figure(
