@@ -32,7 +32,7 @@
     - [X] Help menu
     - [ ] Panning
         - [ ] Keyboard pan mode
-        - [ ] Mouse click+drag
+        - [X] Mouse click+drag
     - [ ] Zooming
         - [X] Transient keyboard zoom in/out
         - [X] Scroll zoom in/out
