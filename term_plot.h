@@ -3701,7 +3701,10 @@ typedef struct {
 
     tp_u32 help_scroll;
 
-    tp_b32 draw_focus;
+    _tp_v2_f64 drag_start;
+
+    tp_b8 dragging;
+    tp_b8 draw_focus;
 } _tp_interact_context;
 
 #define _TP_INTERACT_LITTLE_ZOOM_IN 0.1
@@ -3785,6 +3788,14 @@ static void _tp_interact_dispatch_normal(
     const tp_figure* fig, _tp_draw_context* draw_context,
     const _tp_fig_layout* layout, tp_b32* should_draw
 ) {
+    // Being extra careful to exit dragging mode
+    if (!(
+        event->kind == _TP_EVENT_MOUSE_MOVE &&
+        (event->mb_bits & 0b11) == 0
+    )) {
+        interact->dragging = _TP_FALSE;
+    }
+
     if (event->kind == _TP_EVENT_KEY_ACTION) {
         *should_draw = _TP_TRUE;
         interact->draw_focus = _TP_TRUE;
@@ -3882,7 +3893,7 @@ static void _tp_interact_dispatch_normal(
             &subplot_row, &subplot_col,
             fig, layout
         )) {
-            goto cancel; 
+            goto end; 
         };
 
         interact->focus_row = subplot_row;
@@ -3923,19 +3934,77 @@ static void _tp_interact_dispatch_normal(
         draw_context->bounds[subplot_index].xmax += xoff;
         draw_context->bounds[subplot_index].ymin += yoff;
         draw_context->bounds[subplot_index].ymax += yoff;
-    } else if (event->kind != _TP_EVENT_UNKNOWN) {
-        if (interact->last_event_kind == _TP_EVENT_KEY_ACTION) {
-            goto cancel;
+    } else if (event->kind == _TP_EVENT_MOUSE_DOWN) {
+        // Only take left button down
+        if ((event->mb_bits & 0b11) != 0) { goto end; }
+
+        tp_u32 subplot_row = 0, subplot_col = 0;
+
+        if (!_tp_overlapping_subplot(
+            event->mouse_x, event->mouse_y,
+            &subplot_row, &subplot_col,
+            fig, layout
+        )) {
+            goto end; 
+        };
+
+        interact->dragging = _TP_TRUE;
+        interact->focus_row = subplot_row;
+        interact->focus_col = subplot_col;
+        *should_draw = _TP_TRUE;
+
+        tp_u32 subplot_index = subplot_col + subplot_row * fig->subplot_cols;
+
+        _tp_v2_f64 screen_mouse = { event->mouse_x, event->mouse_y };
+
+        interact->drag_start = _tp_screen_to_plot(
+            screen_mouse,
+            layout->graphable[subplot_index],
+            draw_context->bounds[subplot_index]
+        );
+    } else if (event->kind == _TP_EVENT_MOUSE_MOVE) {
+        if (
+            // Only take left button down
+            (event->mb_bits & 0b11) != 0 ||
+            interact->focus_row >= fig->subplot_rows ||
+            interact->focus_col >= fig->subplot_cols
+        ) {
+            goto end;
         }
+
+        *should_draw = _TP_TRUE;
+
+        tp_u32 subplot_index = interact->focus_col +
+            interact->focus_row * fig->subplot_cols;
+
+        _tp_v2_f64 screen_mouse = { event->mouse_x, event->mouse_y };
+
+        _tp_v2_f64 mouse_pos = _tp_screen_to_plot(
+            screen_mouse,
+            layout->graphable[subplot_index],
+            draw_context->bounds[subplot_index]
+        );
+
+        tp_f64 xoff = interact->drag_start.x - mouse_pos.x;
+        tp_f64 yoff = interact->drag_start.y - mouse_pos.y;
+
+        draw_context->bounds[subplot_index].xmin += xoff;
+        draw_context->bounds[subplot_index].xmax += xoff;
+        draw_context->bounds[subplot_index].ymin += yoff;
+        draw_context->bounds[subplot_index].ymax += yoff;
     }
 
-    return;
-
-cancel:
-    // Going from using the keyboard to using the mouse, redraw to get
-    // rid of the focus highlight
-    *should_draw = _TP_TRUE;
-    interact->draw_focus = _TP_FALSE;
+end:
+    if (
+        event->kind != _TP_EVENT_UNKNOWN &&
+        event->kind != _TP_EVENT_KEY_ACTION &&
+        interact->last_event_kind == _TP_EVENT_KEY_ACTION
+    ) {
+        // Going from using the keyboard to using the mouse, redraw to get
+        // rid of the focus highlight
+        *should_draw = _TP_TRUE;
+        interact->draw_focus = _TP_FALSE;
+    }
 }
 
 static const tp_string8 _tp_help_text = TP_STR8(
