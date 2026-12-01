@@ -30,12 +30,13 @@
             - [X] Initial mode system and event handling
             - [X] Basic mode UI
     - [X] Help menu
-    - [ ] Panning
-        - [ ] Keyboard pan mode
+    - [X] Panning
+        - [X] Keyboard pan mode
         - [X] Mouse click+drag
     - [ ] Zooming
         - [X] Transient keyboard zoom in/out
         - [X] Scroll zoom in/out
+        - [ ] Mouse zoom along one axis
         - [ ] Keyboard box zoom mode
     - [X] Reset view
     - [X] Better nan/inf handling
