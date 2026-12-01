@@ -36,7 +36,7 @@
     - [ ] Zooming
         - [X] Transient keyboard zoom in/out
         - [X] Scroll zoom in/out
-        - [ ] Mouse zoom along one axis
+        - [X] Mouse zoom along one axis
         - [ ] Keyboard box zoom mode
     - [X] Reset view
     - [X] Better nan/inf handling

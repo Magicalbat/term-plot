@@ -3761,12 +3761,12 @@ typedef struct {
 #define _TP_INTERACT_BIG_ZOOM_OUT (-0.25/0.75)
 
 // Zooms in or out of a given subplot
-// If `zoom_factor` is positive, this zooms in
-// If `zoom_factor` is negative, this zooms out
+// If x or y zoom_factor is positive, this zooms in
+// If x or y zoom_factor is negative, this zooms out
 static void _tp_interact_zoom(
     const tp_figure* fig, _tp_draw_context* draw_context,
     tp_u32 subplot_row, tp_u32 subplot_col,
-    tp_f64 zoom_factor
+    tp_f64 x_zoom_factor, tp_f64 y_zoom_factor
 ) {
     tp_u32 row = _TP_MIN(subplot_row, fig->subplot_rows);
     tp_u32 col = _TP_MIN(subplot_col, fig->subplot_cols);
@@ -3774,34 +3774,70 @@ static void _tp_interact_zoom(
     _tp_axes_bounds* bounds = draw_context->bounds +
         (col + row * fig->subplot_cols);
 
-    tp_f64 xsize = zoom_factor / 2.0 * (bounds->xmax - bounds->xmin);
-    tp_f64 ysize = zoom_factor / 2.0 * (bounds->ymax - bounds->ymin);
+    tp_f64 xdiff = x_zoom_factor / 2.0 * (bounds->xmax - bounds->xmin);
+    tp_f64 ydiff = y_zoom_factor / 2.0 * (bounds->ymax - bounds->ymin);
 
-    bounds->xmin += xsize;
-    bounds->xmax -= xsize;
+    bounds->xmin += xdiff;
+    bounds->xmax -= xdiff;
 
-    bounds->ymin += ysize;
-    bounds->ymax -= ysize;
+    bounds->ymin += ydiff;
+    bounds->ymax -= ydiff;
 }
 
 // Finds the subplot that the mouse is over
+// 
+// If `touching_x` and `touching_y` are non-NULL, this function will also check
+// if the mouse is over the x or y axis, and write the results to those 
+// variables
 static tp_b32 _tp_overlapping_subplot(
+    const tp_figure* fig,
+    const _tp_fig_layout* layout,
     tp_u32 mouse_x, tp_u32 mouse_y,
     tp_u32* subplot_row, tp_u32* subplot_col,
-    const tp_figure* fig,
-    const _tp_fig_layout* layout
+    tp_b8* touching_x, tp_b8* touching_y
 ) {
     for (tp_u32 row = 0; row < fig->subplot_rows; row++) {
         for (tp_u32 col = 0; col < fig->subplot_cols; col++) {
             tp_u32 index = col + row * fig->subplot_cols;
-            _tp_rect_u32 r = layout->graphable[index];
+            _tp_rect_u32 graphable = layout->graphable[index];
+            _tp_rect_u32 drawable = layout->drawable[index];
 
-            if (
-                r.x <= mouse_x && mouse_x <= r.x + r.w &&
-                r.y <= mouse_y && mouse_y <= r.y + r.h
+            tp_b8 touching = _TP_FALSE;
+            tp_b8 touch_x = _TP_FALSE;
+            tp_b8 touch_y = _TP_FALSE;
+
+            tp_b8 x_overlap = graphable.x <= mouse_x &&
+                mouse_x <= graphable.x + graphable.w;
+
+            tp_b8 y_overlap = graphable.y <= mouse_y &&
+                mouse_y <= graphable.y + graphable.h;
+
+            if (x_overlap && y_overlap) {
+                touch_x = _TP_TRUE;
+                touch_y = _TP_TRUE;
+                touching = _TP_TRUE;
+            } else if (
+                drawable.x <= mouse_x &&
+                mouse_x <= graphable.x &&
+                y_overlap
             ) {
+                touch_y = _TP_TRUE;
+                touching = _TP_TRUE;
+            } else if (
+                graphable.y + graphable.h <= mouse_y &&
+                mouse_y <= drawable.y + drawable.h &&
+                x_overlap
+            ) {
+                touch_x = _TP_TRUE;
+                touching = _TP_TRUE;
+            }
+
+            if (touching) {
                 *subplot_row = row;
                 *subplot_col = col;
+
+                if (touching_x != NULL) { *touching_x = touch_x; }
+                if (touching_y != NULL) { *touching_y = touch_y; }
 
                 return _TP_TRUE;
             }
@@ -3909,6 +3945,7 @@ static void _tp_interact_dispatch_normal(
                 _tp_interact_zoom(
                     fig, draw_context,
                     interact->focus_row, interact->focus_col,
+                    _TP_INTERACT_LITTLE_ZOOM_IN,
                     _TP_INTERACT_LITTLE_ZOOM_IN
                 );
                 break;
@@ -3916,6 +3953,7 @@ static void _tp_interact_dispatch_normal(
                 _tp_interact_zoom(
                     fig, draw_context,
                     interact->focus_row, interact->focus_col,
+                    _TP_INTERACT_LITTLE_ZOOM_OUT,
                     _TP_INTERACT_LITTLE_ZOOM_OUT
                 );
                 break;
@@ -3923,6 +3961,7 @@ static void _tp_interact_dispatch_normal(
                 _tp_interact_zoom(
                     fig, draw_context,
                     interact->focus_row, interact->focus_col,
+                    _TP_INTERACT_BIG_ZOOM_IN,
                     _TP_INTERACT_BIG_ZOOM_IN
                 );
                 break;
@@ -3930,6 +3969,7 @@ static void _tp_interact_dispatch_normal(
                 _tp_interact_zoom(
                     fig, draw_context,
                     interact->focus_row, interact->focus_col,
+                    _TP_INTERACT_BIG_ZOOM_OUT,
                     _TP_INTERACT_BIG_ZOOM_OUT
                 );
                 break;
@@ -3950,11 +3990,13 @@ static void _tp_interact_dispatch_normal(
         event->kind == _TP_EVENT_SCROLL_UP
     ) {
         tp_u32 subplot_row = 0, subplot_col = 0;
+        tp_b8 over_x = _TP_FALSE, over_y = _TP_FALSE;
 
         if (!_tp_overlapping_subplot(
+            fig, layout,
             event->mouse_x, event->mouse_y,
             &subplot_row, &subplot_col,
-            fig, layout
+            &over_x, &over_y
         )) {
             goto end; 
         };
@@ -3976,12 +4018,14 @@ static void _tp_interact_dispatch_normal(
             draw_context->bounds[subplot_index]
         );
 
+        tp_f64 zoom_amount = event->kind == _TP_EVENT_SCROLL_DOWN ? 
+            _TP_INTERACT_LITTLE_ZOOM_OUT : _TP_INTERACT_LITTLE_ZOOM_IN;
+
         _tp_interact_zoom(
             fig, draw_context,
             subplot_row, subplot_col,
-            event->kind == _TP_EVENT_SCROLL_DOWN ? 
-                _TP_INTERACT_LITTLE_ZOOM_OUT :
-                _TP_INTERACT_LITTLE_ZOOM_IN
+            over_x ? zoom_amount : 0,
+            over_y ? zoom_amount : 0
         );
 
         _tp_v2_f64 end_mouse = _tp_screen_to_plot(
@@ -4004,9 +4048,10 @@ static void _tp_interact_dispatch_normal(
         tp_u32 subplot_row = 0, subplot_col = 0;
 
         if (!_tp_overlapping_subplot(
+            fig, layout,
             event->mouse_x, event->mouse_y,
             &subplot_row, &subplot_col,
-            fig, layout
+            NULL, NULL
         )) {
             goto end; 
         };
@@ -4106,10 +4151,12 @@ static const tp_string8 _tp_help_text = TP_STR8(
     "Mouse Input\n"
     "-\n"
     "\n"
-    "You can click and drag to temporarily pan a subplot, and you can scroll in and out "
-    "to temporarily zoom on any subplot. Using any mouse input will immediately kick "
-    "you back to normal mode (unless you are in help mode), regardless of your previous "
-    "state. You can also use the mouse to scroll the help menu."
+    "You can click and drag to pan a subplot, and you can scroll in and out to "
+    "zoom on any subplot. If you scroll in or out with your mouse hovering over "
+    "the x or y axis, you will only zoom along that axis. Using any mouse input "
+    "will immediately kick you back to normal mode (unless you are in help mode), "
+    "regardless of your previous state. You can also use the mouse to scroll the "
+    "help menu."
 );
 
 static const tp_rgb8 _tp_help_bg = { 0x10, 0x10, 0x10 };
@@ -4313,6 +4360,7 @@ static void _tp_interact_dispatch_pan(
                 _tp_interact_zoom(
                     fig, draw_context,
                     interact->focus_row, interact->focus_col,
+                    _TP_INTERACT_LITTLE_ZOOM_IN,
                     _TP_INTERACT_LITTLE_ZOOM_IN
                 );
                 break;
@@ -4320,6 +4368,7 @@ static void _tp_interact_dispatch_pan(
                 _tp_interact_zoom(
                     fig, draw_context,
                     interact->focus_row, interact->focus_col,
+                    _TP_INTERACT_LITTLE_ZOOM_OUT,
                     _TP_INTERACT_LITTLE_ZOOM_OUT
                 );
                 break;
@@ -4327,6 +4376,7 @@ static void _tp_interact_dispatch_pan(
                 _tp_interact_zoom(
                     fig, draw_context,
                     interact->focus_row, interact->focus_col,
+                    _TP_INTERACT_BIG_ZOOM_IN,
                     _TP_INTERACT_BIG_ZOOM_IN
                 );
                 break;
@@ -4334,6 +4384,7 @@ static void _tp_interact_dispatch_pan(
                 _tp_interact_zoom(
                     fig, draw_context,
                     interact->focus_row, interact->focus_col,
+                    _TP_INTERACT_BIG_ZOOM_OUT,
                     _TP_INTERACT_BIG_ZOOM_OUT
                 );
                 break;
