@@ -3731,6 +3731,7 @@ unknown:
 typedef enum {
     _TP_IMODE_NORMAL = 0,
     _TP_IMODE_HELP,
+    _TP_IMODE_PAN,
 
     __TP_IMODE_COUNT
 } _tp_interact_mode;
@@ -3824,6 +3825,18 @@ static _tp_v2_f64 _tp_screen_to_plot(
     };
 }
 
+static void _tp_interact_reset_view(
+    const tp_figure* fig, _tp_draw_context* draw_context, 
+    const _tp_interact_context* interact,
+    tp_u32 subplot_row, tp_u32 subplot_col
+) {
+    tp_u32 frow = _TP_MIN(subplot_row, fig->subplot_rows);
+    tp_u32 fcol = _TP_MIN(subplot_col, fig->subplot_cols);
+    tp_u32 index = fcol + frow * fig->subplot_cols;
+
+    draw_context->bounds[index] = interact->orig_bounds[index];
+}
+
 typedef void (_tp_interact_dispatch_func)(
     _tp_event* event, _tp_interact_context* interact,
     const tp_figure* fig, _tp_draw_context* draw_context,
@@ -3850,6 +3863,10 @@ static void _tp_interact_dispatch_normal(
         switch (event->key_action) {
             case _TP_KEY_ACTION_HELP:
                 interact->mode = _TP_IMODE_HELP;
+                break;
+
+            case _TP_KEY_ACTION_PAN_MODE:
+                interact->mode = _TP_IMODE_PAN;
                 break;
 
             case _TP_KEY_ACTION_CANCEL:
@@ -3917,13 +3934,12 @@ static void _tp_interact_dispatch_normal(
                 );
                 break;
 
-            case _TP_KEY_ACTION_RESET_VIEW: {
-                tp_u32 frow = _TP_MIN(interact->focus_row, fig->subplot_rows);
-                tp_u32 fcol = _TP_MIN(interact->focus_col, fig->subplot_cols);
-                tp_u32 index = fcol + frow * fig->subplot_cols;
-
-                draw_context->bounds[index] = interact->orig_bounds[index];
-            } break;
+            case _TP_KEY_ACTION_RESET_VIEW: 
+                _tp_interact_reset_view(
+                    fig, draw_context, interact,
+                    interact->focus_row, interact->focus_col
+                );
+                break;
 
             default:
                 *should_draw = _TP_FALSE;
@@ -4164,14 +4180,185 @@ static void _tp_interact_dispatch_help(
     }
 }
 
+#define _TP_PAN_AMOUNT 1.0
+#define _TP_PAN_BIG_AMOUNT 10.0
+
+// `pan_amount` is in on screen characters
+static void _tp_interact_pan_horz(
+    const tp_figure* fig, _tp_draw_context* draw_context,
+    const _tp_fig_layout* layout,
+    tp_u32 subplot_row, tp_u32 subplot_col,
+    tp_f64 pan_amount
+) {
+    tp_u32 frow = _TP_MIN(subplot_row, fig->subplot_rows);
+    tp_u32 fcol = _TP_MIN(subplot_col, fig->subplot_cols);
+    tp_u32 index = fcol + frow * fig->subplot_cols;
+
+    _tp_rect_u32 graphable = layout->graphable[index];
+    _tp_axes_bounds* bounds = draw_context->bounds + index;
+
+    tp_f64 xsize = bounds->xmax - bounds->xmin;
+    tp_f64 xdiff = pan_amount * (xsize / (tp_f64)graphable.w);
+
+    bounds->xmin += xdiff;
+    bounds->xmax += xdiff;
+}
+
+// `pan_amount` is in on screen characters
+static void _tp_interact_pan_vert(
+    const tp_figure* fig, _tp_draw_context* draw_context,
+    const _tp_fig_layout* layout,
+    tp_u32 subplot_row, tp_u32 subplot_col,
+    tp_f64 pan_amount
+) {
+    tp_u32 frow = _TP_MIN(subplot_row, fig->subplot_rows);
+    tp_u32 fcol = _TP_MIN(subplot_col, fig->subplot_cols);
+    tp_u32 index = fcol + frow * fig->subplot_cols;
+
+    _tp_rect_u32 graphable = layout->graphable[index];
+    _tp_axes_bounds* bounds = draw_context->bounds + index;
+
+    tp_f64 ysize = bounds->ymax - bounds->ymin;
+    tp_f64 ydiff = -pan_amount * (ysize / (tp_f64)graphable.h);
+
+    bounds->ymin += ydiff;
+    bounds->ymax += ydiff;
+}
+
+static void _tp_interact_dispatch_pan(
+    _tp_event* event, _tp_interact_context* interact,
+    const tp_figure* fig, _tp_draw_context* draw_context,
+    const _tp_fig_layout* layout, tp_b32* should_draw
+) {
+    if (event->kind == _TP_EVENT_KEY_ACTION) {
+        interact->draw_focus = _TP_TRUE;
+        *should_draw = _TP_TRUE;
+
+        switch (event->key_action) {
+            case _TP_KEY_ACTION_CANCEL:
+                interact->mode = _TP_IMODE_NORMAL;
+                break;
+
+            case _TP_KEY_ACTION_HELP:
+                interact->mode = _TP_IMODE_HELP;
+                break;
+
+            case _TP_KEY_ACTION_RESET_VIEW: 
+                _tp_interact_reset_view(
+                    fig, draw_context, interact,
+                    interact->focus_row, interact->focus_col
+                );
+                break;
+
+            case _TP_KEY_ACTION_LEFT:
+                _tp_interact_pan_horz(
+                    fig, draw_context, layout,
+                    interact->focus_row, interact->focus_col,
+                    -1.0 * _TP_PAN_AMOUNT
+                );
+                break;
+            case _TP_KEY_ACTION_RIGHT:
+                _tp_interact_pan_horz(
+                    fig, draw_context, layout,
+                    interact->focus_row, interact->focus_col,
+                    _TP_PAN_AMOUNT
+                );
+                break;
+            case _TP_KEY_ACTION_UP:
+                _tp_interact_pan_vert(
+                    fig, draw_context, layout,
+                    interact->focus_row, interact->focus_col,
+                    -1.0 * _TP_PAN_AMOUNT
+                );
+                break;
+            case _TP_KEY_ACTION_DOWN:
+                _tp_interact_pan_vert(
+                    fig, draw_context, layout,
+                    interact->focus_row, interact->focus_col,
+                    _TP_PAN_AMOUNT
+                );
+                break;
+
+            case _TP_KEY_ACTION_HARD_LEFT:
+                _tp_interact_pan_horz(
+                    fig, draw_context, layout,
+                    interact->focus_row, interact->focus_col,
+                    -1.0 * _TP_PAN_BIG_AMOUNT
+                );
+                break;
+            case _TP_KEY_ACTION_HARD_RIGHT:
+                _tp_interact_pan_horz(
+                    fig, draw_context, layout,
+                    interact->focus_row, interact->focus_col,
+                    _TP_PAN_BIG_AMOUNT
+                );
+                break;
+            case _TP_KEY_ACTION_HARD_UP:
+                _tp_interact_pan_vert(
+                    fig, draw_context, layout,
+                    interact->focus_row, interact->focus_col,
+                    -1.0 * _TP_PAN_BIG_AMOUNT
+                );
+                break;
+            case _TP_KEY_ACTION_HARD_DOWN:
+                _tp_interact_pan_vert(
+                    fig, draw_context, layout,
+                    interact->focus_row, interact->focus_col,
+                    _TP_PAN_BIG_AMOUNT
+                );
+                break;
+
+
+            case _TP_KEY_ACTION_ZOOM_IN: 
+                _tp_interact_zoom(
+                    fig, draw_context,
+                    interact->focus_row, interact->focus_col,
+                    _TP_INTERACT_LITTLE_ZOOM_IN
+                );
+                break;
+            case _TP_KEY_ACTION_ZOOM_OUT: 
+                _tp_interact_zoom(
+                    fig, draw_context,
+                    interact->focus_row, interact->focus_col,
+                    _TP_INTERACT_LITTLE_ZOOM_OUT
+                );
+                break;
+            case _TP_KEY_ACTION_ZOOM_IN_BIG: 
+                _tp_interact_zoom(
+                    fig, draw_context,
+                    interact->focus_row, interact->focus_col,
+                    _TP_INTERACT_BIG_ZOOM_IN
+                );
+                break;
+            case _TP_KEY_ACTION_ZOOM_OUT_BIG: 
+                _tp_interact_zoom(
+                    fig, draw_context,
+                    interact->focus_row, interact->focus_col,
+                    _TP_INTERACT_BIG_ZOOM_OUT
+                );
+                break;
+
+            default:
+                *should_draw = _TP_FALSE;
+                break;
+        }
+    } else if (event->kind != _TP_EVENT_UNKNOWN) {
+        *should_draw = _TP_TRUE;
+        interact->mode = _TP_IMODE_NORMAL;
+        interact->draw_focus = _TP_FALSE;
+    }
+}
+
 static _tp_interact_dispatch_func* _tp_interact_funcs[__TP_IMODE_COUNT] = {
     [_TP_IMODE_NORMAL] = _tp_interact_dispatch_normal,
     [_TP_IMODE_HELP] = _tp_interact_dispatch_help,
+    [_TP_IMODE_PAN] = _tp_interact_dispatch_pan,
 };
 
 static const tp_string8 _tp_mode_displays[] = {
     [_TP_IMODE_NORMAL] = TP_STR8("Normal"),
     [_TP_IMODE_HELP] = TP_STR8("Help"),
+    [_TP_IMODE_PAN] = TP_STR8("Pan"),
 };
 
 static const tp_string8 _tp_info_str = TP_STR8(
@@ -4249,33 +4436,33 @@ static void _tp_draw_interact_ui(
         }
     }
 
-    if (interact->mode == _TP_IMODE_NORMAL) {
-        if (interact->draw_focus) {
-            // Highlight focused subplot
-            tp_u32 f_row = _TP_MIN(interact->focus_row, fig->subplot_rows);
-            tp_u32 f_col = _TP_MIN(interact->focus_col, fig->subplot_cols);
+    if (interact->draw_focus) {
+        // Highlight focused subplot
+        tp_u32 f_row = _TP_MIN(interact->focus_row, fig->subplot_rows);
+        tp_u32 f_col = _TP_MIN(interact->focus_col, fig->subplot_cols);
 
-            tp_u32 axes_index = f_col + f_row * fig->subplot_cols;
+        tp_u32 axes_index = f_col + f_row * fig->subplot_cols;
 
-            _tp_rect_u32 graphable = layout->graphable[axes_index];
+        _tp_rect_u32 graphable = layout->graphable[axes_index];
 
-            tp_rgb8 bg = fig->axes[axes_index].bg_col;
-            tp_rgb8 new_bg = {
-                .r = (tp_u8)(bg.r + (bg.r < 128 ? 50 : -50)),
-                .g = (tp_u8)(bg.g + (bg.g < 128 ? 50 : -50)),
-                .b = (tp_u8)(bg.b + (bg.b < 128 ? 50 : -50)),
-            };
+        tp_rgb8 bg = fig->axes[axes_index].bg_col;
+        tp_rgb8 new_bg = {
+            .r = (tp_u8)(bg.r + (bg.r < 128 ? 50 : -50)),
+            .g = (tp_u8)(bg.g + (bg.g < 128 ? 50 : -50)),
+            .b = (tp_u8)(bg.b + (bg.b < 128 ? 50 : -50)),
+        };
 
-            for (tp_u32 ly = 0; ly < graphable.h; ly++) {
-                for (tp_u32 lx = 0; lx < graphable.w; lx++) {
-                    tp_u32 index = (graphable.x + lx) +
-                        (graphable.y + ly) * dt->width;
+        for (tp_u32 ly = 0; ly < graphable.h; ly++) {
+            for (tp_u32 lx = 0; lx < graphable.w; lx++) {
+                tp_u32 index = (graphable.x + lx) +
+                    (graphable.y + ly) * dt->width;
 
-                    dt->bg_cols[index] = new_bg;
-                }
+                dt->bg_cols[index] = new_bg;
             }
         }
-    } else if (interact->mode == _TP_IMODE_HELP) {
+    }
+
+    if (interact->mode == _TP_IMODE_HELP) {
         _tp_rect_u32 area = layout->help_area;
         _tp_rect_u32 text_area = layout->help_text;
 
