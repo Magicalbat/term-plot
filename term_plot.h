@@ -190,9 +190,9 @@
     primary ways to display figures. Both versions of these functions will 
     display the figure to the version. The interactive variants will also take
     control of the terminal window, allowing you to pan and zoom in on each of 
-    the subplots. As you might expect, the _end variants of the functions 
-    simply show the graph as requested then call `tp_end(...)` on the given 
-    figure, for convenience.
+    the subplots. Interactive viewing only works on supported platforms. As you
+    might expect, the _end variants of the functions simply show the graph as
+    requested then call `tp_end(...)` on the given figure for convenience.
 
     `tp_render_utf8(...)`, as you might expect, renders a UTF-8 stream of the
     graph. You can also specify an allocator to use for the resulting string as
@@ -286,19 +286,19 @@ typedef enum {
 
 typedef enum {
     // Enables the legend for the set of axes
-    TP_AXES_LEGEND    = 0b000001,
+    TP_AXES_LEGEND    = 0x01,
 
     // Disables the rendering of the y tick marks
-    TP_AXES_NO_XTICKS = 0b000010,
+    TP_AXES_NO_XTICKS = 0x02,
 
     // Disables the rendering of the x tick marks 
-    TP_AXES_NO_YTICKS = 0b000100,
+    TP_AXES_NO_YTICKS = 0x04,
 
     // Disables the drawing of the x axis numbers
-    TP_AXES_NO_XNUMS  = 0b001000,
+    TP_AXES_NO_XNUMS  = 0x08,
 
     // Disables the drawing of the y axis numbers
-    TP_AXES_NO_YNUMS  = 0b010000,
+    TP_AXES_NO_YNUMS  = 0x10,
 } tp_axes_flags;
 
 typedef enum {
@@ -686,8 +686,17 @@ static tp_u32 _tp_clz_u64(tp_u64 n) {
 // 
 ////////////////////////////////////////////////////////////////////////////////
 
-typedef struct _tp_arena _tp_arena;
-typedef struct _tp_term_context _tp_term_context;
+typedef struct _tp_arena {
+    struct _tp_arena* current;
+    struct _tp_arena* prev;
+
+    tp_u64 reserve_size;
+    tp_u64 commit_size;
+
+    tp_u64 base_pos;
+    tp_u64 pos;
+    tp_u64 commit_pos;
+} _tp_arena;
 
 typedef struct {
     _tp_arena* arena;
@@ -722,8 +731,8 @@ static void _tp_term_write(tp_string8 str);
 
 // These are use for interactive show, platform dependent
 static tp_u8 _tp_term_read_char(void);
-static _tp_term_context* _tp_term_enter_raw(_tp_arena* arena);
-static void _tp_term_exit_raw(_tp_term_context* context);
+static struct _tp_term_context* _tp_term_enter_raw(_tp_arena* arena);
+static void _tp_term_exit_raw(struct _tp_term_context* context);
 static void _tp_sleep_ms(tp_u32 ms);
 static void _tp_timing_init(void);
 static tp_u64 _tp_time_us(void);
@@ -903,6 +912,8 @@ static tp_u64 _tp_time_us(void) {
 
 #include <unistd.h>
 #include <locale.h>
+#include <termios.h>
+#include <time.h>
 #include <sys/mman.h>
 #include <sys/ioctl.h>
 
@@ -964,6 +975,59 @@ void _tp_term_write(tp_string8 str) {
     write(STDOUT_FILENO, str.str, str.size);
 }
 
+static tp_u8 _tp_term_read_char(void) {
+    tp_u8 c = 0;
+    read(STDIN_FILENO, &c, 1);
+    return c;
+}
+
+typedef struct _tp_term_context {
+    struct termios orig_termios;
+} _tp_term_context;
+
+static _tp_term_context* _tp_term_enter_raw(_tp_arena* arena) {
+    struct termios orig = { 0 };
+    struct termios raw = { 0 };
+
+    if (tcgetattr(STDIN_FILENO, &orig) != 0) { return NULL; }
+    if (tcgetattr(STDIN_FILENO, &raw) != 0) { return NULL; }
+
+    raw.c_iflag &= (tp_u32)~(BRKINT | ICRNL | INPCK | ISTRIP | IXON);
+    raw.c_oflag &= (tp_u32)~(OPOST);
+    raw.c_cflag |= (CS8);
+    raw.c_lflag &= (tp_u32)~(ECHO | ICANON | IEXTEN);
+    raw.c_cc[VMIN] = 0;
+    raw.c_cc[VTIME] = 0;
+
+    if (tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw) != 0) {
+        return NULL;
+    }
+
+    _tp_term_context* term = _TP_PUSH_STRUCT(arena, _tp_term_context);
+    term->orig_termios = orig;
+
+    return term;
+}
+
+static void _tp_term_exit_raw(_tp_term_context* context) {
+    tcsetattr(STDIN_FILENO, TCSAFLUSH, &context->orig_termios);
+}
+
+static void _tp_sleep_ms(tp_u32 ms) {
+    struct timespec ts = { 
+        .tv_sec = ms / 1000,
+        .tv_nsec = (tp_i64)(ms % 1000) * 1000000,
+    };
+    nanosleep(&ts, NULL);
+}
+
+static void _tp_timing_init(void) {
+}
+
+static tp_u64 _tp_time_us(void) {
+    return 0;
+}
+
 #elif defined(_TP_PLAT_UNKNOWN)
 
 #include <stdlib.h>
@@ -1022,23 +1086,6 @@ void _tp_term_write(tp_string8 str) {
 
 #define _TP_ARENA_HEADER_SIZE (sizeof(_tp_arena))
 #define _TP_ARENA_ALIGN (2 * sizeof(void*))
-
-typedef struct _tp_arena {
-    struct _tp_arena* current;
-    struct _tp_arena* prev;
-
-    tp_u64 reserve_size;
-    tp_u64 commit_size;
-
-    tp_u64 base_pos;
-    tp_u64 pos;
-    tp_u64 commit_pos;
-} _tp_arena;
-
-#define _TP_PUSH_STRUCT(arena, T) (T*)_tp_arena_push((arena), sizeof(T), _TP_FALSE)
-#define _TP_PUSH_STRUCT_NZ(arena, T) (T*)_tp_arena_push((arena), sizeof(T), _TP_TRUE)
-#define _TP_PUSH_ARRAY(arena, T, n) (T*)_tp_arena_push((arena), sizeof(T) * (tp_u64)(n), _TP_FALSE)
-#define _TP_PUSH_ARRAY_NZ(arena, T, n) (T*)_tp_arena_push((arena), sizeof(T) * (tp_u64)(n), _TP_TRUE)
 
 static _tp_arena* _tp_arena_create(tp_u64 reserve_size, tp_u64 commit_size) {
     tp_u32 page_size = _tp_page_size();
@@ -3617,7 +3664,7 @@ static tp_b32 _tp_next_event(_tp_event* event) {
         tp_u32 cb = 0, cx = 0, cy = 0;
 
         c = _tp_term_read_char();
-        for (; isdigit(c); c = _tp_term_read_char()) {
+        for (; '0' <= c && c <= '9'; c = _tp_term_read_char()) {
             cb *= 10;
             cb += c - '0';
         }
@@ -3625,7 +3672,7 @@ static tp_b32 _tp_next_event(_tp_event* event) {
         if (c != ';') { goto unknown; }
 
         c = _tp_term_read_char();
-        for (; isdigit(c); c = _tp_term_read_char()) {
+        for (; '0' <= c && c <= '9'; c = _tp_term_read_char()) {
             cx *= 10;
             cx += c - '0';
         }
@@ -3633,7 +3680,7 @@ static tp_b32 _tp_next_event(_tp_event* event) {
         if (c != ';') { goto unknown; }
 
         c = _tp_term_read_char();
-        for (; isdigit(c); c = _tp_term_read_char()) {
+        for (; '0' <= c && c <= '9'; c = _tp_term_read_char()) {
             cy *= 10;
             cy += c - '0';
         }
@@ -3651,7 +3698,7 @@ static tp_b32 _tp_next_event(_tp_event* event) {
 
         // c must be 'M' here
 
-        tp_u32 scroll = cb & ~((tp_u32)0b111100);
+        tp_u32 scroll = cb & ~((tp_u32)0x3c);
         if (scroll == 64) {
             event->kind = _TP_EVENT_SCROLL_UP;
         } else if (scroll == 65) {
@@ -3791,7 +3838,7 @@ static void _tp_interact_dispatch_normal(
     // Being extra careful to exit dragging mode
     if (!(
         event->kind == _TP_EVENT_MOUSE_MOVE &&
-        (event->mb_bits & 0b11) == 0
+        (event->mb_bits & 0x3) == 0
     )) {
         interact->dragging = _TP_FALSE;
     }
@@ -3936,7 +3983,7 @@ static void _tp_interact_dispatch_normal(
         draw_context->bounds[subplot_index].ymax += yoff;
     } else if (event->kind == _TP_EVENT_MOUSE_DOWN) {
         // Only take left button down
-        if ((event->mb_bits & 0b11) != 0) { goto end; }
+        if ((event->mb_bits & 0x3) != 0) { goto end; }
 
         tp_u32 subplot_row = 0, subplot_col = 0;
 
@@ -3965,7 +4012,7 @@ static void _tp_interact_dispatch_normal(
     } else if (event->kind == _TP_EVENT_MOUSE_MOVE) {
         if (
             // Only take left button down
-            (event->mb_bits & 0b11) != 0 ||
+            (event->mb_bits & 0x3) != 0 ||
             interact->focus_row >= fig->subplot_rows ||
             interact->focus_col >= fig->subplot_cols
         ) {
@@ -4348,7 +4395,10 @@ void tp_show_interactive(tp_figure* fig) {
 
     tp_b32 running = _TP_TRUE;
     while (running) {
-        tp_u64 loop_start = _tp_time_us();
+        tp_u64 loop_start_us = _tp_time_us();
+        // Forward declaring a default here
+        tp_u64 loop_time_us = TP_LOOP_TIME_MS * 1000;
+
         tp_b32 should_draw = _TP_FALSE;
 
         _tp_event event = { 0 };
@@ -4456,9 +4506,9 @@ void tp_show_interactive(tp_figure* fig) {
         }
 
 loop_end:
-        tp_u64 loop_time = _tp_time_us() - loop_start;
-        if (loop_time < TP_LOOP_TIME_MS * 1000) {
-            _tp_sleep_ms(TP_LOOP_TIME_MS - (tp_u32)(loop_time / 1000));
+        loop_time_us = _tp_time_us() - loop_start_us;
+        if (loop_time_us < TP_LOOP_TIME_MS * 1000) {
+            _tp_sleep_ms(TP_LOOP_TIME_MS - (tp_u32)(loop_time_us / 1000));
         }
     }
 

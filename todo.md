@@ -17,10 +17,10 @@
     - [X] Make all the internal stuff static (oops)
 
 - [ ] Full MVP (Interactive plots)
-    - [ ] Console raw mode + read + timing abstraction
+    - [X] Console raw mode + read + timing abstraction
         - [X] Win32
-        - [ ] Unix
-        - [ ] Fallback error handling
+        - [X] Unix
+        - [X] Fallback error handling
     - [X] Basic interface + focus logic
         - [X] Initial structure and draw loop
         - [X] Event processing
