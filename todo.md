@@ -33,11 +33,14 @@
     - [X] Panning
         - [X] Keyboard pan mode
         - [X] Mouse click+drag
-    - [ ] Zooming
+    - [X] Transient ooming
         - [X] Transient keyboard zoom in/out
         - [X] Scroll zoom in/out
         - [X] Mouse zoom along one axis
-        - [ ] Keyboard box zoom mode
+    - [ ] Keyboard box zoom mode
+        - [X] Initial mode architecture 
+        - [X] Cursor navigation
+        - [ ] Box corner confirmation
     - [X] Reset view
     - [X] Better nan/inf handling
     - [ ] More extensive examples

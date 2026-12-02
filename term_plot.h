@@ -3557,6 +3557,7 @@ static tp_b32 _tp_next_event(_tp_event* event) {
                 event->key_action = _TP_KEY_ACTION_ZOOM_MODE;
                 break;
 
+            case 'r':
             case 'R':
                 event->key_action = _TP_KEY_ACTION_RESET_VIEW;
                 break;
@@ -3732,6 +3733,7 @@ typedef enum {
     _TP_IMODE_NORMAL = 0,
     _TP_IMODE_HELP,
     _TP_IMODE_PAN,
+    _TP_IMODE_ZOOM,
 
     __TP_IMODE_COUNT
 } _tp_interact_mode;
@@ -3747,6 +3749,10 @@ typedef struct {
     tp_u32 focus_row;
     tp_u32 focus_col;
 
+    tp_u32 zoom_index;
+    _tp_v2_f64 zoom_cursor;
+    _tp_v2_f64 zoom_box[2];
+
     tp_u32 help_scroll;
 
     _tp_v2_f64 drag_start;
@@ -3754,6 +3760,20 @@ typedef struct {
     tp_b8 dragging;
     tp_b8 draw_focus;
 } _tp_interact_context;
+
+// Transform screen character coordinates to local subplot coordinates
+static _tp_v2_f64 _tp_screen_to_plot(
+    _tp_v2_f64 pos, _tp_rect_u32 graphable,
+    _tp_axes_bounds bounds
+) {
+    tp_f64 xsize = bounds.xmax - bounds.xmin;
+    tp_f64 ysize = bounds.ymax - bounds.ymin;
+
+    return (_tp_v2_f64){
+        bounds.xmin + (pos.x - graphable.x) * (xsize / graphable.w),
+        bounds.ymax - (pos.y - graphable.y) * (ysize / graphable.h),
+    };
+}
 
 #define _TP_INTERACT_LITTLE_ZOOM_IN 0.1
 #define _TP_INTERACT_LITTLE_ZOOM_OUT (-0.1/0.9)
@@ -3782,6 +3802,155 @@ static void _tp_interact_zoom(
 
     bounds->ymin += ydiff;
     bounds->ymax -= ydiff;
+}
+
+// Zooms in while keeping `screen_anchor` in the same on screen location
+static void _tp_interact_zoom_anchored(
+    const tp_figure* fig, const _tp_fig_layout* layout, 
+    _tp_draw_context* draw_context,
+    tp_u32 subplot_row, tp_u32 subplot_col,
+    tp_f64 x_zoom_factor, tp_f64 y_zoom_factor,
+    _tp_v2_f64 screen_anchor
+) {
+    tp_u32 row = _TP_MIN(subplot_row, fig->subplot_rows);
+    tp_u32 col = _TP_MIN(subplot_col, fig->subplot_cols);
+    tp_u32 index = col + row * fig->subplot_cols;
+
+    _tp_rect_u32 graphable = layout->graphable[index];
+    _tp_axes_bounds* bounds = draw_context->bounds + index;
+
+    _tp_v2_f64 start_pos = _tp_screen_to_plot(
+        screen_anchor, graphable, *bounds
+    );
+
+    tp_f64 xdiff = x_zoom_factor / 2.0 * (bounds->xmax - bounds->xmin);
+    tp_f64 ydiff = y_zoom_factor / 2.0 * (bounds->ymax - bounds->ymin);
+
+    bounds->xmin += xdiff;
+    bounds->xmax -= xdiff;
+    bounds->ymin += ydiff;
+    bounds->ymax -= ydiff;
+
+    _tp_v2_f64 end_pos = _tp_screen_to_plot(
+        screen_anchor, graphable, *bounds
+    );
+
+    tp_f64 xoff = start_pos.x - end_pos.x;
+    tp_f64 yoff = start_pos.y - end_pos.y;
+
+    bounds->xmin += xoff;
+    bounds->xmax += xoff;
+    bounds->ymin += yoff;
+    bounds->ymax += yoff;
+}
+
+#define _TP_PAN_AMOUNT 1.0
+#define _TP_PAN_BIG_AMOUNT 10.0
+
+// `pan_amount` is in on screen characters
+static void _tp_interact_pan_horz(
+    const tp_figure* fig, _tp_draw_context* draw_context,
+    const _tp_fig_layout* layout,
+    tp_u32 subplot_row, tp_u32 subplot_col,
+    tp_f64 pan_amount
+) {
+    tp_u32 frow = _TP_MIN(subplot_row, fig->subplot_rows);
+    tp_u32 fcol = _TP_MIN(subplot_col, fig->subplot_cols);
+    tp_u32 index = fcol + frow * fig->subplot_cols;
+
+    _tp_rect_u32 graphable = layout->graphable[index];
+    _tp_axes_bounds* bounds = draw_context->bounds + index;
+
+    tp_f64 xsize = bounds->xmax - bounds->xmin;
+    tp_f64 xdiff = pan_amount * (xsize / (tp_f64)graphable.w);
+
+    bounds->xmin += xdiff;
+    bounds->xmax += xdiff;
+}
+
+// `pan_amount` is in on screen characters
+static void _tp_interact_pan_vert(
+    const tp_figure* fig, _tp_draw_context* draw_context,
+    const _tp_fig_layout* layout,
+    tp_u32 subplot_row, tp_u32 subplot_col,
+    tp_f64 pan_amount
+) {
+    tp_u32 frow = _TP_MIN(subplot_row, fig->subplot_rows);
+    tp_u32 fcol = _TP_MIN(subplot_col, fig->subplot_cols);
+    tp_u32 index = fcol + frow * fig->subplot_cols;
+
+    _tp_rect_u32 graphable = layout->graphable[index];
+    _tp_axes_bounds* bounds = draw_context->bounds + index;
+
+    tp_f64 ysize = bounds->ymax - bounds->ymin;
+    tp_f64 ydiff = -pan_amount * (ysize / (tp_f64)graphable.h);
+
+    bounds->ymin += ydiff;
+    bounds->ymax += ydiff;
+}
+
+// Moves the zoom cursor `step` character units in x, panning the screen as 
+// necessary
+static void _tp_interact_zoom_cursor_xstep(
+    const tp_figure* fig, _tp_draw_context* draw_context,
+    const _tp_fig_layout* layout, _tp_interact_context* interact,
+    tp_f64 step
+) {
+    tp_u32 frow = _TP_MIN(interact->focus_row, fig->subplot_rows);
+    tp_u32 fcol = _TP_MIN(interact->focus_col, fig->subplot_cols);
+    tp_u32 index = fcol + frow * fig->subplot_cols;
+
+    _tp_rect_u32 graphable = layout->graphable[index];
+    _tp_axes_bounds* bounds = draw_context->bounds + index;
+
+    tp_f64 xsize = bounds->xmax - bounds->xmin;
+    tp_f64 scale = xsize / (tp_f64)graphable.w;
+
+    interact->zoom_cursor.x += scale * step;
+
+    if (interact->zoom_cursor.x < bounds->xmin) {
+        tp_f64 diff = interact->zoom_cursor.x - bounds->xmin;
+        bounds->xmin += diff;
+        bounds->xmax += diff;
+    }
+
+    if (interact->zoom_cursor.x > bounds->xmax - 0.5 * scale) {
+        tp_f64 diff = 0.5 * scale + interact->zoom_cursor.x - bounds->xmax;
+        bounds->xmin += diff;
+        bounds->xmax += diff;
+    }
+}
+
+// Moves the zoom cursor `step` character units in y, panning the screen as 
+// necessary
+static void _tp_interact_zoom_cursor_ystep(
+    const tp_figure* fig, _tp_draw_context* draw_context,
+    const _tp_fig_layout* layout, _tp_interact_context* interact,
+    tp_f64 step
+) {
+    tp_u32 frow = _TP_MIN(interact->focus_row, fig->subplot_rows);
+    tp_u32 fcol = _TP_MIN(interact->focus_col, fig->subplot_cols);
+    tp_u32 index = fcol + frow * fig->subplot_cols;
+
+    _tp_rect_u32 graphable = layout->graphable[index];
+    _tp_axes_bounds* bounds = draw_context->bounds + index;
+
+    tp_f64 ysize = bounds->ymax - bounds->ymin;
+    tp_f64 scale = ysize / (tp_f64)graphable.h;
+
+    interact->zoom_cursor.y += scale * step;
+
+    if (interact->zoom_cursor.y < bounds->ymin + 0.5 * scale) {
+        tp_f64 diff = -0.5 * scale + interact->zoom_cursor.y - bounds->ymin;
+        bounds->ymin += diff;
+        bounds->ymax += diff;
+    }
+
+    if (interact->zoom_cursor.y > bounds->ymax) {
+        tp_f64 diff = interact->zoom_cursor.y - bounds->ymax;
+        bounds->ymin += diff;
+        bounds->ymax += diff;
+    }
 }
 
 // Finds the subplot that the mouse is over
@@ -3847,17 +4016,19 @@ static tp_b32 _tp_overlapping_subplot(
     return _TP_FALSE;
 }
 
-// Transform screen character coordinates to local subplot coordinates
-static _tp_v2_f64 _tp_screen_to_plot(
-    _tp_v2_f64 pos, _tp_rect_u32 graphable,
-    _tp_axes_bounds bounds
+static _tp_v2_f64 _tp_zoom_start_cursor(
+    const tp_figure* fig, const _tp_draw_context* draw_context,
+    tp_u32 subplot_row, tp_u32 subplot_col
 ) {
-    tp_f64 xsize = bounds.xmax - bounds.xmin;
-    tp_f64 ysize = bounds.ymax - bounds.ymin;
+    tp_u32 row = _TP_MIN(subplot_row, fig->subplot_rows);
+    tp_u32 col = _TP_MIN(subplot_col, fig->subplot_cols);
+    tp_u32 index = col + row * fig->subplot_cols;
+
+    _tp_axes_bounds bounds = draw_context->bounds[index];
 
     return (_tp_v2_f64){
-        bounds.xmin + (pos.x - graphable.x) * (xsize / graphable.w),
-        bounds.ymax - (pos.y - graphable.y) * (ysize / graphable.h),
+        0.5 * (bounds.xmin + bounds.xmax),
+        0.5 * (bounds.ymin + bounds.ymax),
     };
 }
 
@@ -3866,9 +4037,9 @@ static void _tp_interact_reset_view(
     const _tp_interact_context* interact,
     tp_u32 subplot_row, tp_u32 subplot_col
 ) {
-    tp_u32 frow = _TP_MIN(subplot_row, fig->subplot_rows);
-    tp_u32 fcol = _TP_MIN(subplot_col, fig->subplot_cols);
-    tp_u32 index = fcol + frow * fig->subplot_cols;
+    tp_u32 row = _TP_MIN(subplot_row, fig->subplot_rows);
+    tp_u32 col = _TP_MIN(subplot_col, fig->subplot_cols);
+    tp_u32 index = col + row * fig->subplot_cols;
 
     draw_context->bounds[index] = interact->orig_bounds[index];
 }
@@ -3903,6 +4074,16 @@ static void _tp_interact_dispatch_normal(
 
             case _TP_KEY_ACTION_PAN_MODE:
                 interact->mode = _TP_IMODE_PAN;
+                break;
+
+            case _TP_KEY_ACTION_ZOOM_MODE:
+                interact->draw_focus = _TP_FALSE;
+                interact->mode = _TP_IMODE_ZOOM;
+                interact->zoom_index = 0;
+                interact->zoom_cursor = _tp_zoom_start_cursor(
+                    fig, draw_context,
+                    interact->focus_row, interact->focus_col
+                );
                 break;
 
             case _TP_KEY_ACTION_CANCEL:
@@ -4001,46 +4182,25 @@ static void _tp_interact_dispatch_normal(
             goto end; 
         };
 
+        *should_draw = _TP_TRUE;
         interact->focus_row = subplot_row;
         interact->focus_col = subplot_col;
-        *should_draw = _TP_TRUE;
-
-        tp_u32 subplot_index = subplot_col + subplot_row * fig->subplot_cols;
 
         _tp_v2_f64 screen_mouse = {
             (tp_f64)event->mouse_x + 0.5,
             (tp_f64)event->mouse_y + 0.5
         };
 
-        _tp_v2_f64 start_mouse = _tp_screen_to_plot(
-            screen_mouse,
-            layout->graphable[subplot_index],
-            draw_context->bounds[subplot_index]
-        );
-
         tp_f64 zoom_amount = event->kind == _TP_EVENT_SCROLL_DOWN ? 
             _TP_INTERACT_LITTLE_ZOOM_OUT : _TP_INTERACT_LITTLE_ZOOM_IN;
 
-        _tp_interact_zoom(
-            fig, draw_context,
+        _tp_interact_zoom_anchored(
+            fig, layout, draw_context,
             subplot_row, subplot_col,
             over_x ? zoom_amount : 0,
-            over_y ? zoom_amount : 0
+            over_y ? zoom_amount : 0,
+            screen_mouse
         );
-
-        _tp_v2_f64 end_mouse = _tp_screen_to_plot(
-            screen_mouse,
-            layout->graphable[subplot_index],
-            draw_context->bounds[subplot_index]
-        );
-
-        tp_f64 xoff = start_mouse.x - end_mouse.x;
-        tp_f64 yoff = start_mouse.y - end_mouse.y;
-
-        draw_context->bounds[subplot_index].xmin += xoff;
-        draw_context->bounds[subplot_index].xmax += xoff;
-        draw_context->bounds[subplot_index].ymin += yoff;
-        draw_context->bounds[subplot_index].ymax += yoff;
     } else if (event->kind == _TP_EVENT_MOUSE_DOWN) {
         // Only take left button down
         if ((event->mb_bits & 0x3) != 0) { goto end; }
@@ -4135,11 +4295,11 @@ static const tp_string8 _tp_help_text = TP_STR8(
     "a jump navigation. In normal mode, this goes to the furthest subplot in the "
     "desired direction. In pan and zoom mode, these simply move in larger increments.\n"
     "\n"
-    "i - Transiently zoom in on focused subplot\n"
-    "o - Transiently zoom out on focused subplot\n"
-    "I - Transiently big zoom in on focused subplot\n"
-    "O - Transiently big zoom out on focused subplot\n"
-    "R - Reset view of current subplot\n"
+    "i   - Transiently zoom in on focused subplot\n"
+    "o   - Transiently zoom out on focused subplot\n"
+    "I   - Transiently big zoom in on focused subplot\n"
+    "O   - Transiently big zoom out on focused subplot\n"
+    "r/R - Reset view of current subplot\n"
     "\n"
     "p - Toggles pan mode\n"
     "z - Toggle through zoom mode. After the first z press, you will have a cursor "
@@ -4227,51 +4387,6 @@ static void _tp_interact_dispatch_help(
     }
 }
 
-#define _TP_PAN_AMOUNT 1.0
-#define _TP_PAN_BIG_AMOUNT 10.0
-
-// `pan_amount` is in on screen characters
-static void _tp_interact_pan_horz(
-    const tp_figure* fig, _tp_draw_context* draw_context,
-    const _tp_fig_layout* layout,
-    tp_u32 subplot_row, tp_u32 subplot_col,
-    tp_f64 pan_amount
-) {
-    tp_u32 frow = _TP_MIN(subplot_row, fig->subplot_rows);
-    tp_u32 fcol = _TP_MIN(subplot_col, fig->subplot_cols);
-    tp_u32 index = fcol + frow * fig->subplot_cols;
-
-    _tp_rect_u32 graphable = layout->graphable[index];
-    _tp_axes_bounds* bounds = draw_context->bounds + index;
-
-    tp_f64 xsize = bounds->xmax - bounds->xmin;
-    tp_f64 xdiff = pan_amount * (xsize / (tp_f64)graphable.w);
-
-    bounds->xmin += xdiff;
-    bounds->xmax += xdiff;
-}
-
-// `pan_amount` is in on screen characters
-static void _tp_interact_pan_vert(
-    const tp_figure* fig, _tp_draw_context* draw_context,
-    const _tp_fig_layout* layout,
-    tp_u32 subplot_row, tp_u32 subplot_col,
-    tp_f64 pan_amount
-) {
-    tp_u32 frow = _TP_MIN(subplot_row, fig->subplot_rows);
-    tp_u32 fcol = _TP_MIN(subplot_col, fig->subplot_cols);
-    tp_u32 index = fcol + frow * fig->subplot_cols;
-
-    _tp_rect_u32 graphable = layout->graphable[index];
-    _tp_axes_bounds* bounds = draw_context->bounds + index;
-
-    tp_f64 ysize = bounds->ymax - bounds->ymin;
-    tp_f64 ydiff = -pan_amount * (ysize / (tp_f64)graphable.h);
-
-    bounds->ymin += ydiff;
-    bounds->ymax += ydiff;
-}
-
 static void _tp_interact_dispatch_pan(
     _tp_event* event, _tp_interact_context* interact,
     const tp_figure* fig, _tp_draw_context* draw_context,
@@ -4355,7 +4470,6 @@ static void _tp_interact_dispatch_pan(
                 );
                 break;
 
-
             case _TP_KEY_ACTION_ZOOM_IN: 
                 _tp_interact_zoom(
                     fig, draw_context,
@@ -4400,16 +4514,110 @@ static void _tp_interact_dispatch_pan(
     }
 }
 
+static void _tp_interact_dispatch_zoom(
+    _tp_event* event, _tp_interact_context* interact,
+    const tp_figure* fig, _tp_draw_context* draw_context,
+    const _tp_fig_layout* layout, tp_b32* should_draw
+) {
+    if (event->kind == _TP_EVENT_KEY_ACTION) {
+        *should_draw = _TP_TRUE;
+
+        switch (event->key_action) {
+            case _TP_KEY_ACTION_CANCEL:
+                goto cancel_zoom;
+                break;
+
+            case _TP_KEY_ACTION_RESET_VIEW:
+                _tp_interact_reset_view(
+                    fig, draw_context, interact,
+                    interact->focus_row, interact->focus_row
+                );
+
+                interact->zoom_cursor = _tp_zoom_start_cursor(
+                    fig, draw_context,
+                    interact->focus_row, interact->focus_row
+                );
+                break;
+
+            case _TP_KEY_ACTION_LEFT:
+                _tp_interact_zoom_cursor_xstep(
+                    fig, draw_context, layout,
+                    interact, -_TP_PAN_AMOUNT
+                );
+                break;
+            case _TP_KEY_ACTION_RIGHT:
+                _tp_interact_zoom_cursor_xstep(
+                    fig, draw_context, layout,
+                    interact, _TP_PAN_AMOUNT
+                );
+                break;
+            case _TP_KEY_ACTION_UP:
+                _tp_interact_zoom_cursor_ystep(
+                    fig, draw_context, layout,
+                    interact, _TP_PAN_AMOUNT
+                );
+                break;
+            case _TP_KEY_ACTION_DOWN:
+                _tp_interact_zoom_cursor_ystep(
+                    fig, draw_context, layout,
+                    interact, -_TP_PAN_AMOUNT
+                );
+                break;
+
+            case _TP_KEY_ACTION_HARD_LEFT:
+                _tp_interact_zoom_cursor_xstep(
+                    fig, draw_context, layout,
+                    interact, -_TP_PAN_BIG_AMOUNT
+                );
+                break;
+            case _TP_KEY_ACTION_HARD_RIGHT:
+                _tp_interact_zoom_cursor_xstep(
+                    fig, draw_context, layout,
+                    interact, _TP_PAN_BIG_AMOUNT
+                );
+                break;
+            case _TP_KEY_ACTION_HARD_UP:
+                _tp_interact_zoom_cursor_ystep(
+                    fig, draw_context, layout,
+                    interact, _TP_PAN_BIG_AMOUNT
+                );
+                break;
+            case _TP_KEY_ACTION_HARD_DOWN:
+                _tp_interact_zoom_cursor_ystep(
+                    fig, draw_context, layout,
+                    interact, -_TP_PAN_BIG_AMOUNT
+                );
+                break;
+
+            default:
+                *should_draw = _TP_FALSE;
+                break;
+        }
+    } else if (event->kind != _TP_EVENT_UNKNOWN) { 
+        goto cancel_zoom;
+    }
+
+    return;
+
+cancel_zoom:
+    *should_draw = _TP_TRUE;
+    interact->mode = _TP_IMODE_NORMAL;
+    interact->draw_focus = _TP_FALSE;
+    interact->zoom_index = 0;
+}
+
 static _tp_interact_dispatch_func* _tp_interact_funcs[__TP_IMODE_COUNT] = {
     [_TP_IMODE_NORMAL] = _tp_interact_dispatch_normal,
     [_TP_IMODE_HELP] = _tp_interact_dispatch_help,
     [_TP_IMODE_PAN] = _tp_interact_dispatch_pan,
+    [_TP_IMODE_ZOOM] = _tp_interact_dispatch_zoom,
 };
 
 static const tp_string8 _tp_mode_displays[] = {
     [_TP_IMODE_NORMAL] = TP_STR8("Normal"),
     [_TP_IMODE_HELP] = TP_STR8("Help"),
     [_TP_IMODE_PAN] = TP_STR8("Pan"),
+    [_TP_IMODE_ZOOM] = TP_STR8("Zoom"),
 };
 
 static const tp_string8 _tp_info_str = TP_STR8(
@@ -4418,11 +4626,20 @@ static const tp_string8 _tp_info_str = TP_STR8(
 
 #define _TP_INTERACT_INFO_ROWS 2
 
+tp_rgb8 _tp_interact_highlight_col(tp_rgb8 c, tp_i8 diff) {
+    return (tp_rgb8){
+        .r = (tp_u8)(c.r + (c.r < 128 ? diff : -diff)),
+        .g = (tp_u8)(c.g + (c.g < 128 ? diff : -diff)),
+        .b = (tp_u8)(c.b + (c.b < 128 ? diff : -diff)),
+    };
+}
+
 // In this function, there must be at least _TP_INTERACT_INFO_ROWS in the draw
 // target. Do not call this function if that is not the case
 static void _tp_draw_interact_ui(
     _tp_draw_target* dt, _tp_interact_context* interact,
-    const tp_figure* fig, const _tp_fig_layout* layout
+    const tp_figure* fig, const _tp_fig_layout* layout,
+    const _tp_draw_context* draw_context
 ) {
     // Drawing mode string
     {
@@ -4497,11 +4714,7 @@ static void _tp_draw_interact_ui(
         _tp_rect_u32 graphable = layout->graphable[axes_index];
 
         tp_rgb8 bg = fig->axes[axes_index].bg_col;
-        tp_rgb8 new_bg = {
-            .r = (tp_u8)(bg.r + (bg.r < 128 ? 50 : -50)),
-            .g = (tp_u8)(bg.g + (bg.g < 128 ? 50 : -50)),
-            .b = (tp_u8)(bg.b + (bg.b < 128 ? 50 : -50)),
-        };
+        tp_rgb8 new_bg = _tp_interact_highlight_col(bg, 50);
 
         for (tp_u32 ly = 0; ly < graphable.h; ly++) {
             for (tp_u32 lx = 0; lx < graphable.w; lx++) {
@@ -4583,6 +4796,34 @@ static void _tp_draw_interact_ui(
 
                 dt->codepoints[index] = line.str[lx];
             }
+        }
+    } else if (interact->mode == _TP_IMODE_ZOOM) {
+        tp_u32 frow = _TP_MIN(interact->focus_row, fig->subplot_rows);
+        tp_u32 fcol = _TP_MIN(interact->focus_col, fig->subplot_cols);
+        tp_u32 index = fcol + frow * fig->subplot_cols;
+
+        _tp_rect_u32 graphable = layout->graphable[index];
+
+        _tp_bound_transforms bt = _tp_get_bound_transforms(
+            &draw_context->bounds[index],
+            graphable.w, graphable.h
+        );
+
+        tp_f64 cursor_x = interact->zoom_cursor.x * bt.xscale + bt.xoff;
+        tp_f64 cursor_y = interact->zoom_cursor.y * bt.yscale + bt.yoff;
+
+        if (
+            0 <= cursor_x && cursor_x < graphable.w &&
+            0 <= cursor_y && cursor_y < graphable.h
+        ) {
+            tp_rgb8 cursor_col = _tp_interact_highlight_col(
+                fig->axes[index].bg_col, 100
+            );
+
+            tp_u32 screen_x = graphable.x + (tp_u32)cursor_x;
+            tp_u32 screen_y = graphable.y + (tp_u32)cursor_y;
+
+            dt->bg_cols[screen_x + screen_y * dt->width] = cursor_col;
         }
     }
 }
@@ -4711,7 +4952,9 @@ void tp_show_interactive(tp_figure* fig) {
                 fig, &draw_target, &layout, &draw_context, fig_draw_area
             );
 
-            _tp_draw_interact_ui(&draw_target, &interact, fig, &layout);
+            _tp_draw_interact_ui(
+                &draw_target, &interact, fig, &layout, &draw_context
+            );
 
             tp_u64 rendered_size = _tp_draw_target_encode_size(
                 &draw_target, TP_NEWLINE_CRLF,
