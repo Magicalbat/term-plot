@@ -3847,7 +3847,8 @@ static void _tp_interact_zoom_anchored(
 }
 
 #define _TP_PAN_AMOUNT 1.0
-#define _TP_PAN_BIG_AMOUNT 10.0
+#define _TP_PAN_BIG_AMOUNT_X 10.0
+#define _TP_PAN_BIG_AMOUNT_Y 5.0
 
 // `pan_amount` is in on screen characters
 static void _tp_interact_pan_horz(
@@ -4458,28 +4459,28 @@ static void _tp_interact_dispatch_pan(
                 _tp_interact_pan_horz(
                     fig, draw_context, layout,
                     interact->focus_row, interact->focus_col,
-                    -1.0 * _TP_PAN_BIG_AMOUNT
+                    -1.0 * _TP_PAN_BIG_AMOUNT_X
                 );
                 break;
             case _TP_KEY_ACTION_HARD_RIGHT:
                 _tp_interact_pan_horz(
                     fig, draw_context, layout,
                     interact->focus_row, interact->focus_col,
-                    _TP_PAN_BIG_AMOUNT
+                    _TP_PAN_BIG_AMOUNT_X
                 );
                 break;
             case _TP_KEY_ACTION_HARD_UP:
                 _tp_interact_pan_vert(
                     fig, draw_context, layout,
                     interact->focus_row, interact->focus_col,
-                    -1.0 * _TP_PAN_BIG_AMOUNT
+                    -1.0 * _TP_PAN_BIG_AMOUNT_Y
                 );
                 break;
             case _TP_KEY_ACTION_HARD_DOWN:
                 _tp_interact_pan_vert(
                     fig, draw_context, layout,
                     interact->focus_row, interact->focus_col,
-                    _TP_PAN_BIG_AMOUNT
+                    _TP_PAN_BIG_AMOUNT_Y
                 );
                 break;
 
@@ -4537,6 +4538,7 @@ static void _tp_interact_dispatch_zoom(
 
         switch (event->key_action) {
             case _TP_KEY_ACTION_CANCEL:
+                interact->mode = _TP_IMODE_NORMAL;
                 goto cancel_zoom;
                 break;
 
@@ -4636,25 +4638,25 @@ static void _tp_interact_dispatch_zoom(
             case _TP_KEY_ACTION_HARD_LEFT:
                 _tp_interact_zoom_cursor_xstep(
                     fig, draw_context, layout,
-                    interact, -_TP_PAN_BIG_AMOUNT
+                    interact, -_TP_PAN_BIG_AMOUNT_X
                 );
                 break;
             case _TP_KEY_ACTION_HARD_RIGHT:
                 _tp_interact_zoom_cursor_xstep(
                     fig, draw_context, layout,
-                    interact, _TP_PAN_BIG_AMOUNT
+                    interact, _TP_PAN_BIG_AMOUNT_X
                 );
                 break;
             case _TP_KEY_ACTION_HARD_UP:
                 _tp_interact_zoom_cursor_ystep(
                     fig, draw_context, layout,
-                    interact, _TP_PAN_BIG_AMOUNT
+                    interact, _TP_PAN_BIG_AMOUNT_Y
                 );
                 break;
             case _TP_KEY_ACTION_HARD_DOWN:
                 _tp_interact_zoom_cursor_ystep(
                     fig, draw_context, layout,
-                    interact, -_TP_PAN_BIG_AMOUNT
+                    interact, -_TP_PAN_BIG_AMOUNT_Y
                 );
                 break;
 
@@ -4663,6 +4665,7 @@ static void _tp_interact_dispatch_zoom(
                 break;
         }
     } else if (event->kind != _TP_EVENT_UNKNOWN) { 
+        interact->mode = _TP_IMODE_NORMAL;
         goto cancel_zoom;
     }
 
@@ -4670,7 +4673,6 @@ static void _tp_interact_dispatch_zoom(
 
 cancel_zoom:
     *should_draw = _TP_TRUE;
-    interact->mode = _TP_IMODE_NORMAL;
     interact->draw_focus = _TP_FALSE;
     interact->zoom_index = 0;
 }

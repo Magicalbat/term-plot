@@ -46,6 +46,7 @@
     - [ ] More extensive examples
         - [X] Something that updates live
         - [ ] Something with a lot of subplots
+    - [ ] Improve performance when really zoomed in
 
 - [ ] Future plans
     - [ ] Undo/redo for view actions?
