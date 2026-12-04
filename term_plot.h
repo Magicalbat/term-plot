@@ -2387,12 +2387,8 @@ static void _tp_braille_draw_point(
     _tp_draw_target* dt, _tp_rect_u32 graphable,
     tp_i32 dot_x, tp_i32 dot_y
 ) {
-    if (
-        dot_x < 0 || dot_x >= (tp_i32)graphable.w * 2 ||
-        dot_y < 0 || dot_y >= (tp_i32)graphable.h * 4
-    ) {
-        return;
-    }
+    // Note(Ian) Bounds checking is done in the drawing code. It does not need
+    // to be done in the raster backend
 
     static const tp_u8 braille_pattern[] = {
         0x1, 0x8,
@@ -2428,12 +2424,8 @@ static void _tp_ascii_draw_point(
     _tp_draw_target* dt, _tp_rect_u32 graphable,
     tp_i32 x, tp_i32 y
 ) {
-    if (
-        x < 0 || x >= (tp_i32)graphable.w ||
-        y < 0 || y >= (tp_i32)graphable.h
-    ) {
-        return;
-    }
+    // Note(Ian) Bounds checking is done in the drawing code. It does not need
+    // to be done in the raster backend
 
     tp_u32 index = (graphable.x + (tp_u32)x) +
         (graphable.y + (tp_u32)y) * dt->width;
@@ -2452,6 +2444,7 @@ static void _tp_ascii_draw_point(
 
 typedef void (_tp_draw_clear_func)(_tp_draw_target* dt, _tp_rect_u32 graphable);
 
+// This function does not have to do bounds checking, that it done beforehand
 typedef void (_tp_draw_point_func)(
     _tp_draw_target* dt, _tp_rect_u32 graphable,
     tp_i32 x, tp_i32 y
@@ -2471,8 +2464,8 @@ typedef struct {
     // How many times more dense the raster grid is from the character grid
     // For example, braille's `raster_xmult` and `raster_ymult` would equal 2
     // and 4 respectively
-    tp_f64 raster_xmult;
-    tp_f64 raster_ymult;
+    tp_i32 raster_xmult;
+    tp_i32 raster_ymult;
 
     _tp_draw_clear_func* raster_clear;
     _tp_draw_point_func* raster_point;
@@ -2692,6 +2685,9 @@ static void _tp_draw_scatter(
     const _tp_bound_transforms* bt,
     _tp_rect_u32 graphable
 ) {
+    tp_i32 xmax = (tp_i32)graphable.w * context->raster_xmult;
+    tp_i32 ymax = (tp_i32)graphable.h * context->raster_ymult;
+
     for (tp_u32 i = 0; i < pointslike->num_points; i++) {
         tp_f64 x = pointslike->xs[i];
         tp_f64 y = pointslike->ys[i];
@@ -2701,8 +2697,85 @@ static void _tp_draw_scatter(
         tp_i32 dot_x = (tp_i32)(x * bt->xscale + bt->xoff);
         tp_i32 dot_y = (tp_i32)(y * bt->yscale + bt->yoff);
 
-        context->raster_point(dt, graphable, dot_x, dot_y);
+        if (0 <= dot_x && dot_x < xmax && 0 <= dot_y && dot_y < ymax) {
+            context->raster_point(dt, graphable, dot_x, dot_y);
+        }
     }
+}
+
+typedef struct {
+    tp_i32 x0, y0, x1, y1;
+} _tp_clipped_line;
+
+// Liang-Barsky algorithm
+//
+// Returns false if the line is completely outside the viewport
+// The viewport is assumed to be from (0, 0) to (xmax, ymax)
+static tp_b32 _tp_clip_line(
+    tp_i32 xmax, tp_i32 ymax,
+    _tp_clipped_line* line
+) {
+    // Liang-Barsky clips to <= xmax or ymax, reducing by one to avoid hitting
+    // the bounds of the drawable area
+    xmax--; ymax--;
+
+    tp_i32 dx = line->x1 - line->x0;
+    tp_i32 dy = line->y1 - line->y0;
+
+    tp_i32 q0 = line->x0;
+    tp_i32 q1 = xmax - line->x0;
+    tp_i32 q2 = line->y0;
+    tp_i32 q3 = ymax - line->y0;
+
+    if ((dx == 0 && (q0 < 0 || q1 < 0)) || (dy == 0 && (q2 < 0 || q3 < 0))) {
+        return _TP_FALSE;
+    }
+
+    tp_f64 t0 = 0.0, t1 = 1.0;
+
+    if (dx != 0) {
+        tp_f64 r0 = (tp_f64)q0 / -dx;
+        tp_f64 r1 = (tp_f64)q1 / dx;
+
+        if (dx > 0) {
+            t0 = _TP_MAX(t0, r0);
+            t1 = _TP_MIN(t1, r1);
+        } else {
+            t0 = _TP_MAX(t0, r1);
+            t1 = _TP_MIN(t1, r0);
+        }
+    }
+
+    if (dy != 0) {
+        tp_f64 r2 = (tp_f64)q2 / -dy;
+        tp_f64 r3 = (tp_f64)q3 / dy;
+
+        if (dy > 0) {
+            t0 = _TP_MAX(t0, r2);
+            t1 = _TP_MIN(t1, r3);
+        } else {
+            t0 = _TP_MAX(t0, r3);
+            t1 = _TP_MIN(t1, r2);
+        }
+    }
+
+    // Start point is greater than end point
+    if (t0 > t1) { return _TP_FALSE; }
+
+    line->x1 = line->x0 + (tp_i32)(t1 * dx);
+    line->y1 = line->y0 + (tp_i32)(t1 * dy);
+    line->x0 = line->x0 + (tp_i32)(t0 * dx);
+    line->y0 = line->y0 + (tp_i32)(t0 * dy);
+
+    // Note(Ian) I had some edge cases that hit x <= 0, so I am doing this as a
+    // precaution. I am not sure if the original issue was with my 
+    // implementation of the algorithm or with floating point rounding
+    line->x0 = _TP_CLAMP(line->x0, 0, xmax);
+    line->y0 = _TP_CLAMP(line->y0, 0, ymax);
+    line->x1 = _TP_CLAMP(line->x1, 0, xmax);
+    line->y1 = _TP_CLAMP(line->y1, 0, ymax);
+
+    return _TP_TRUE;
 }
 
 static void _tp_draw_lines(
@@ -2712,6 +2785,9 @@ static void _tp_draw_lines(
     const _tp_bound_transforms* bt,
     _tp_rect_u32 graphable
 ) {
+    tp_i32 xmax = (tp_i32)graphable.w * context->raster_xmult;
+    tp_i32 ymax = (tp_i32)graphable.h * context->raster_ymult;
+
     tp_f64 x0f = pointslike->xs[0];
     tp_f64 y0f = pointslike->ys[0];
     tp_b32 p0_finite = isfinite(x0f) && isfinite(y0f);
@@ -2731,26 +2807,34 @@ static void _tp_draw_lines(
             goto loop_end;
         }
 
-        tp_i32 dx = _TP_ABS(x1 - x0);
-        tp_i32 dy = _TP_ABS(y1 - y0);
-        tp_i32 sx = x0 < x1 ? 1 : -1;
-        tp_i32 sy = y0 < y1 ? 1 : -1;
+        _tp_clipped_line clipped = { x0, y0, x1, y1 };
+        if (!_tp_clip_line(xmax, ymax, &clipped)) {
+            goto loop_end;
+        }
+
+        tp_i32 dx = _TP_ABS(clipped.x1 - clipped.x0);
+        tp_i32 dy = _TP_ABS(clipped.y1 - clipped.y0);
+        tp_i32 sx = clipped.x0 < clipped.x1 ? 1 : -1;
+        tp_i32 sy = clipped.y0 < clipped.y1 ? 1 : -1;
+
+        tp_i32 x = clipped.x0;
+        tp_i32 y = clipped.y0;
 
         tp_i32 err = (dx > dy ? dx : -dy) / 2;
         for (tp_u32 worstcase = 0; worstcase < 0xffffff; worstcase++) {
-            context->raster_point(dt, graphable, x0, y0);
+            context->raster_point(dt, graphable, x, y);
 
-            if (x0 == x1 && y0 == y1) { break; }
+            if (x == clipped.x1 && y == clipped.y1) { break; }
 
             tp_i32 new_err = err;
             if (err > -dx) { 
                 new_err -= dy;
-                x0 += sx;
+                x += sx;
             }
 
             if (err < dy) {
                 new_err += dx;
-                y0 += sy;
+                y += sy;
             }
 
             err = new_err;
