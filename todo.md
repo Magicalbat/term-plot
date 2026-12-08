@@ -16,7 +16,7 @@
     - [X] Add large doc comment at the top of the header
     - [X] Make all the internal stuff static (oops)
 
-- [ ] Full MVP (Interactive plots)
+- [X] Full MVP (Interactive plots)
     - [X] Console raw mode + read + timing abstraction
         - [X] Win32
         - [X] Unix
@@ -43,9 +43,9 @@
         - [X] Box corner confirmation
     - [X] Reset view
     - [X] Better nan/inf handling
-    - [ ] More extensive examples
+    - [X] More extensive examples
         - [X] Something that updates live
-        - [ ] Something with a lot of subplots
+        - [X] Something with a lot of subplots
     - [X] Improve performance when really zoomed in
     - [X] Add better tick numbering (separate scale + offset)
 
@@ -58,4 +58,3 @@
     - [ ] Other raster types
         - [ ] Block elements (1x1 and 2x2)
     - [ ] Axis labels coloring settings
-    - [ ] Improved x and y num drawing (matplotlib style with separate scale + offset)
