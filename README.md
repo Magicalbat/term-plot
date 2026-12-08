@@ -55,7 +55,7 @@ int main(void) {
         .legend_pos_y = 1.0,
     });
 
-    tp_show_and_end(fig);
+    tp_show_interactive_and_end(fig);
 
     return 0;
 }

@@ -2498,6 +2498,16 @@ static _tp_axes_bounds _tp_pointslike_bounds(
         cur.ymax = _TP_MAX(cur.ymax, y);
     }
 
+    if (cur.xmin == cur.xmax) {
+        cur.xmin -= 0.5;
+        cur.xmax += 0.5;
+    }
+
+    if (cur.ymin == cur.ymax) {
+        cur.ymin -= 0.5;
+        cur.ymax += 0.5;
+    }
+
     tp_f64 xdim = cur.xmax - cur.xmin;
     tp_f64 ydim = cur.ymax - cur.ymin;
 
