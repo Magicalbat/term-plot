@@ -47,7 +47,7 @@
         - [X] Something that updates live
         - [ ] Something with a lot of subplots
     - [X] Improve performance when really zoomed in
-    - [ ] Add better tick numbering (separate scale + offset)
+    - [X] Add better tick numbering (separate scale + offset)
 
 - [ ] Future plans
     - [ ] Undo/redo for view actions?

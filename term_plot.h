@@ -13,7 +13,9 @@
     TP_WARN - Takes a `const char*` warning message on warnings
     TP_SNPRINTF - If you want to override libc's `snprintf`
 
-    TP_AXIS_NUM_CHARS - Number of characters to use when displaying axis 
+    TP_X_AXIS_NUM_CHARS - Number of characters to use when displaying x axis 
+        numbers (defaults to 9)
+    TP_Y_AXIS_NUM_CHARS - Number of characters to use when displaying y axis 
         numbers (defaults to 7)
     TP_MEM_RESERVE_SIZE - Number of bytes figures reserve initially
     TP_MEM_COMMIT_SIZE - Number of bytes figures will commit memory by
@@ -420,7 +422,7 @@ typedef struct tp_axes_desc {
     // `num_yticks` if you are overriding this. Will be ignored if NULL
     tp_f64* yticks;
 
-    // Desired number of characters between x ticks, defaults to 12
+    // Desired number of characters between x ticks, defaults to 14
     // This is the *desired* gap, but the automatic ticks will prioritize using
     // round numbers over respecting your desired gap. If you need more 
     // control, just use your own ticks
@@ -617,9 +619,12 @@ extern "C" {
 #define _TP_TRUE 1
 #define _TP_FALSE 0
 
-// Number of characters to display for the axis numbers
-#ifndef TP_AXIS_NUM_CHARS
-#   define TP_AXIS_NUM_CHARS 7
+#ifndef TP_X_AXIS_NUM_CHARS
+#   define TP_X_AXIS_NUM_CHARS 9
+#endif
+
+#ifndef TP_Y_AXIS_NUM_CHARS
+#   define TP_Y_AXIS_NUM_CHARS 7
 #endif
 
 #ifndef TP_MEM_RESERVE_SIZE
@@ -1968,7 +1973,7 @@ static _tp_fixed_size _tp_axes_fixed_size(
 
     _tp_fixed_size size = {
         // (y label & pad) + (y nums + pad) + y axis
-        .left = 2 + (TP_AXIS_NUM_CHARS + 1) + 1,
+        .left = 2 + (TP_Y_AXIS_NUM_CHARS + 1) + 1,
 
         // (title & y scale & pad)
         .top = _TP_TITLE_ROWS,
@@ -1978,7 +1983,7 @@ static _tp_fixed_size _tp_axes_fixed_size(
     };
 
     if (axes->ylabel.size == 0) { size.left--; }
-    if (axes->flags & TP_AXES_NO_YNUMS) { size.left -= TP_AXIS_NUM_CHARS; }
+    if (axes->flags & TP_AXES_NO_YNUMS) { size.left -= TP_Y_AXIS_NUM_CHARS; }
 
     if (axes->flags & TP_AXES_NO_XNUMS) { size.bottom--; }
 
@@ -2464,8 +2469,8 @@ typedef struct {
     // How many times more dense the raster grid is from the character grid
     // For example, braille's `raster_xmult` and `raster_ymult` would equal 2
     // and 4 respectively
-    tp_i32 raster_xmult;
-    tp_i32 raster_ymult;
+    tp_u32 raster_xmult;
+    tp_u32 raster_ymult;
 
     _tp_draw_clear_func* raster_clear;
     _tp_draw_point_func* raster_point;
@@ -2685,8 +2690,8 @@ static void _tp_draw_scatter(
     const _tp_bound_transforms* bt,
     _tp_rect_u32 graphable
 ) {
-    tp_i32 xmax = (tp_i32)graphable.w * context->raster_xmult;
-    tp_i32 ymax = (tp_i32)graphable.h * context->raster_ymult;
+    tp_i32 xmax = (tp_i32)(graphable.w * context->raster_xmult);
+    tp_i32 ymax = (tp_i32)(graphable.h * context->raster_ymult);
 
     for (tp_u32 i = 0; i < pointslike->num_points; i++) {
         tp_f64 x = pointslike->xs[i];
@@ -2785,8 +2790,8 @@ static void _tp_draw_lines(
     const _tp_bound_transforms* bt,
     _tp_rect_u32 graphable
 ) {
-    tp_i32 xmax = (tp_i32)graphable.w * context->raster_xmult;
-    tp_i32 ymax = (tp_i32)graphable.h * context->raster_ymult;
+    tp_i32 xmax = (tp_i32)(graphable.w * context->raster_xmult);
+    tp_i32 ymax = (tp_i32)(graphable.h * context->raster_ymult);
 
     tp_f64 x0f = pointslike->xs[0];
     tp_f64 y0f = pointslike->ys[0];
@@ -3004,6 +3009,64 @@ static tp_f64* _tp_compute_auto_ticks(
     return ticks;
 }
 
+// Formats numbers to be displayed in a string of a desired length
+//  
+// `fmt` must be some variation of "%*.*g"
+static tp_i32 _tp_format_num(
+    tp_u8* num_cstr, const char* fmt, tp_i32 width, tp_f64 x
+) {
+    // This is kind of a stupid way to do this, but I do not have the patience 
+    // right now to think of something better
+    for (tp_i32 prec = width - 1; prec >= 0; prec--) {
+        tp_i32 len = TP_SNPRINTF(
+            (char*)num_cstr, (tp_u32)width + 1,
+            fmt, width, prec, x
+        );
+
+        if (len == width) {
+            return len;
+        }
+    }
+
+    return -1;
+}
+
+#define _TP_AXIS_NUM_CHARS _TP_MAX(TP_X_AXIS_NUM_CHARS, TP_Y_AXIS_NUM_CHARS)
+
+static tp_f64 _tp_offset_ticks(tp_f64* ticks, tp_u32 num_ticks, tp_b32 yaxis) {
+    if (num_ticks <= 0) { return 0.0; }
+
+    tp_u8 str0[_TP_AXIS_NUM_CHARS + 1] = { 0 };
+    tp_u8 str1[_TP_AXIS_NUM_CHARS + 1] = { 0 };
+
+    tp_i32 width = yaxis ? TP_Y_AXIS_NUM_CHARS : TP_X_AXIS_NUM_CHARS;
+
+    tp_i32 len0 = _tp_format_num(str0, "%*.*g", width, ticks[0]);
+    for (tp_u32 i = 1; i < num_ticks; i++) {
+        tp_i32 len1 = _tp_format_num(str1, "%*.*g", width, ticks[i]);
+
+        if (len0 != len1) { goto loop_end;}
+
+        tp_b32 equal = _TP_TRUE;
+        for (tp_i32 j = 0; j < len0; j++) {
+            if (str0[j] != str1[j]) { 
+                equal = _TP_FALSE;
+                break;
+            }
+        }
+
+        if (equal) { 
+            return ticks[0];
+        }
+
+loop_end:
+        len0 = len1;
+        memcpy(str0, str1, sizeof(str0));
+    }
+
+    return 0.0;
+}
+
 static void _tp_draw_legend(
     const _tp_axes* axes, _tp_draw_target* dt,
     _tp_rect_u32 graphable
@@ -3133,131 +3196,6 @@ static void _tp_draw_axes(
         dt->codepoints[origin_index] = origin;
     }
 
-    // Axis transforms (for x and y ticks)
-    _tp_bound_transforms ax_t = _tp_get_bound_transforms(
-        &bounds, graphable.w, graphable.h
-    );
-
-    tp_b8 has_xticks = (axes->flags & TP_AXES_NO_XTICKS) != TP_AXES_NO_XTICKS;
-    tp_b8 has_yticks = (axes->flags & TP_AXES_NO_YTICKS) != TP_AXES_NO_YTICKS;
-    tp_b8 has_xnums = (axes->flags & TP_AXES_NO_XNUMS) != TP_AXES_NO_XNUMS;
-    tp_b8 has_ynums = (axes->flags & TP_AXES_NO_YNUMS) != TP_AXES_NO_YNUMS;
-
-    // +1 for null terminator
-    tp_u8 num_cstr[TP_AXIS_NUM_CHARS + 1] = { 0 };
-
-    // Used to allocate the automatic ticks
-    _tp_arena_temp temp_arena = _tp_arena_temp_begin(fig->arena);
-
-    // Drawing x ticks
-    if (has_xticks || has_xnums) {
-        tp_u32 num_xticks = axes->num_xticks;
-        tp_f64* xticks = axes->xticks;
-
-        if (num_xticks == 0 || xticks == NULL) {
-            tp_u32 desired_gap = axes->desired_xtick_gap == 0 ?
-                12 : axes->desired_xtick_gap;
-
-            xticks = _tp_compute_auto_ticks(
-                temp_arena.arena, bounds.xmin, bounds.xmax,
-                graphable.w / desired_gap, &num_xticks
-            );
-        }
-
-        tp_u32 prev_draw_end_x = 0;
-
-        for (tp_u32 i = 0; i < num_xticks; i++) {
-            tp_i32 x = (tp_i32)(xticks[i] * ax_t.xscale + ax_t.xoff);
-
-            if (x < 0 || x > (tp_i32)graphable.w) { continue; }
-
-            if (has_xticks) {
-                tp_u32 index = (graphable.x + (tp_u32)x) + xaxis_y * dt->width;
-                dt->codepoints[index] = xtick;
-            }
-
-            if (has_xnums) {
-                tp_i32 written = TP_SNPRINTF(
-                    (char*)num_cstr, sizeof(num_cstr),
-                    "%*g", TP_AXIS_NUM_CHARS, xticks[i]
-                );
-                written = _TP_MIN(written, TP_AXIS_NUM_CHARS);
-
-                tp_i32 width = TP_AXIS_NUM_CHARS;
-                for (tp_i32 j = 0; j < written && num_cstr[j] == ' '; j++) {
-                    width--;
-                }
-
-                tp_i32 unclamped_start_x = (tp_i32)graphable.x + x - width/2;
-                tp_u32 draw_start_x = (tp_u32)_TP_MAX(
-                    unclamped_start_x, (tp_i32)drawable.x
-                );
-
-                if (
-                    draw_start_x <= prev_draw_end_x + 1 ||
-                    (tp_u32)width > drawable.x + drawable.w - draw_start_x
-                ) {
-                    continue; 
-                }
-
-                tp_u32 draw_start = draw_start_x + (xaxis_y + 1) * dt->width;
-                for (tp_u32 j = 0; j < (tp_u32)width; j++) {
-                    dt->codepoints[draw_start + j] =
-                        num_cstr[TP_AXIS_NUM_CHARS - width + (tp_i32)j];
-                }
-
-                prev_draw_end_x = draw_start_x + (tp_u32)width;
-            }
-        }
-    }
-
-    // Drawing y ticks
-    if (has_yticks || has_ynums) {
-        tp_u32 num_yticks = axes->num_yticks;
-        tp_f64* yticks = axes->yticks;
-
-        if (num_yticks == 0 || yticks == NULL) {
-            tp_u32 desired_gap = axes->desired_ytick_gap == 0 ?
-                4 : axes->desired_ytick_gap;
-
-            yticks = _tp_compute_auto_ticks(
-                temp_arena.arena, bounds.ymin, bounds.ymax,
-                graphable.h / desired_gap, &num_yticks
-            );
-        }
-
-        tp_u32 draw_num_start = yaxis_x >= drawable.x + TP_AXIS_NUM_CHARS + 1 ?
-            yaxis_x - TP_AXIS_NUM_CHARS - 1 : drawable.x;
-
-        for (tp_u32 i = 0; i < num_yticks; i++) {
-            tp_i32 y = (tp_i32)(yticks[i] * ax_t.yscale + ax_t.yoff);
-
-            if (y < 0 || y >= (tp_i32)graphable.h) { continue; }
-
-            if (has_yticks) {
-                tp_u32 index = yaxis_x + (graphable.y + (tp_u32)y) * dt->width;
-                dt->codepoints[index] = ytick;
-            }
-
-            if (has_ynums) {
-                tp_i32 written = TP_SNPRINTF(
-                    (char*)num_cstr, sizeof(num_cstr),
-                    "%*g", TP_AXIS_NUM_CHARS, yticks[i]
-                );
-                written = _TP_MIN(written, TP_AXIS_NUM_CHARS);
-
-                tp_u32 draw_start = draw_num_start +
-                    (graphable.y + (tp_u32)y) * dt->width;
-
-                for (tp_i32 j = 0; j < written; j++) {
-                    dt->codepoints[draw_start + (tp_u32)j] = num_cstr[j];
-                }
-            }
-        }
-    }
-
-    _tp_arena_temp_end(temp_arena);
-
     if (axes->xlabel.size > 0) {
         _tp_rect_u32 xlabel_area = {
             .x = graphable.x, .w = graphable.w,
@@ -3281,6 +3219,187 @@ static void _tp_draw_axes(
             (tp_rgb8){ 200, 200, 200 }
         );
     }
+
+    // Axis transforms (for x and y ticks)
+    _tp_bound_transforms ax_t = _tp_get_bound_transforms(
+        &bounds, graphable.w, graphable.h
+    );
+
+    tp_b8 has_xticks = (axes->flags & TP_AXES_NO_XTICKS) != TP_AXES_NO_XTICKS;
+    tp_b8 has_yticks = (axes->flags & TP_AXES_NO_YTICKS) != TP_AXES_NO_YTICKS;
+    tp_b8 has_xnums = (axes->flags & TP_AXES_NO_XNUMS) != TP_AXES_NO_XNUMS;
+    tp_b8 has_ynums = (axes->flags & TP_AXES_NO_YNUMS) != TP_AXES_NO_YNUMS;
+
+    // Used to allocate the automatic ticks
+    _tp_arena_temp temp_arena = _tp_arena_temp_begin(fig->arena);
+
+    // Drawing x ticks
+    if (has_xticks || has_xnums) {
+        tp_u32 num_xticks = axes->num_xticks;
+        tp_f64* xticks = axes->xticks;
+
+        if (num_xticks == 0 || xticks == NULL) {
+            tp_u32 desired_gap = axes->desired_xtick_gap == 0 ?
+                14 : axes->desired_xtick_gap;
+
+            xticks = _tp_compute_auto_ticks(
+                temp_arena.arena, bounds.xmin, bounds.xmax,
+                graphable.w / desired_gap, &num_xticks
+            );
+        }
+
+        tp_f64 xtick_off = _tp_offset_ticks(xticks, num_xticks, _TP_FALSE);
+        tp_u32 prev_draw_end_x = 0;
+
+        // +1 for null terminator
+        tp_u8 num_cstr[TP_X_AXIS_NUM_CHARS + 1] = { 0 };
+
+        for (tp_u32 i = 0; i < num_xticks; i++) {
+            tp_i32 x = (tp_i32)(xticks[i] * ax_t.xscale + ax_t.xoff);
+
+            if (x < 0 || x > (tp_i32)graphable.w) { continue; }
+
+            if (has_xticks) {
+                tp_u32 index = (graphable.x + (tp_u32)x) + xaxis_y * dt->width;
+                dt->codepoints[index] = xtick;
+            }
+
+            if (has_xnums) {
+                tp_i32 written = _tp_format_num(
+                    num_cstr, "%*.*g", TP_X_AXIS_NUM_CHARS, xticks[i] - xtick_off
+                );
+                if (written <= 0 || written > TP_X_AXIS_NUM_CHARS) { continue; }
+
+                tp_i32 width = TP_X_AXIS_NUM_CHARS;
+                for (tp_i32 j = 0; j < written && num_cstr[j] == ' '; j++) {
+                    width--;
+                }
+
+                tp_i32 unclamped_start_x = (tp_i32)graphable.x + x - width/2;
+                tp_u32 draw_start_x = (tp_u32)_TP_MAX(
+                    unclamped_start_x, (tp_i32)drawable.x
+                );
+
+                if (
+                    draw_start_x <= prev_draw_end_x + 1 ||
+                    (tp_u32)width > drawable.x + drawable.w - draw_start_x
+                ) {
+                    continue; 
+                }
+
+                tp_u32 draw_start = draw_start_x + (xaxis_y + 1) * dt->width;
+                for (tp_u32 j = 0; j < (tp_u32)width; j++) {
+                    dt->codepoints[draw_start + j] =
+                        num_cstr[TP_X_AXIS_NUM_CHARS - width + (tp_i32)j];
+                }
+
+                prev_draw_end_x = draw_start_x + (tp_u32)width;
+            }
+        }
+
+        if (has_xnums && xtick_off != 0.0) {
+            // +/- + x. + 10 digits + e+/-123 + '\0'
+            tp_u8 offset_str[1 + 2 + 10 + 5 + 1] = { 0 };
+            tp_i32 width = (tp_i32)_TP_MIN(sizeof(offset_str) - 1, graphable.w);
+
+            tp_i32 len = _tp_format_num(offset_str, "%+*.*e", width, xtick_off);
+            if (len > 0) {
+                tp_string8 str = {
+                    .str = offset_str,
+                    .size = (tp_u64)len
+                };
+
+                while (str.size > 0 && str.str[0] == ' ') {
+                    str.str++;
+                    str.size--;
+                }
+
+                tp_u32 draw_start =
+                    (graphable.x + graphable.w - (tp_u32)str.size) +
+                    (xaxis_y + 2) * dt->width;
+
+                for (tp_u64 i = 0; i < str.size; i++) {
+                    dt->codepoints[draw_start + i] = str.str[i];
+                }
+            }
+        }
+    }
+
+    // Drawing y ticks
+    if (has_yticks || has_ynums) {
+        tp_u32 num_yticks = axes->num_yticks;
+        tp_f64* yticks = axes->yticks;
+
+        if (num_yticks == 0 || yticks == NULL) {
+            tp_u32 desired_gap = axes->desired_ytick_gap == 0 ?
+                4 : axes->desired_ytick_gap;
+
+            yticks = _tp_compute_auto_ticks(
+                temp_arena.arena, bounds.ymin, bounds.ymax,
+                graphable.h / desired_gap, &num_yticks
+            );
+        }
+
+        tp_f64 ytick_off = _tp_offset_ticks(yticks, num_yticks, _TP_TRUE);
+        tp_u32 draw_num_start = yaxis_x >= drawable.x + TP_Y_AXIS_NUM_CHARS + 1
+            ? yaxis_x - TP_Y_AXIS_NUM_CHARS - 1 : drawable.x;
+
+        // +1 for null terminator
+        tp_u8 num_cstr[TP_Y_AXIS_NUM_CHARS + 1] = { 0 };
+
+        for (tp_u32 i = 0; i < num_yticks; i++) {
+            tp_i32 y = (tp_i32)(yticks[i] * ax_t.yscale + ax_t.yoff);
+
+            if (y < 0 || y >= (tp_i32)graphable.h) { continue; }
+
+            if (has_yticks) {
+                tp_u32 index = yaxis_x + (graphable.y + (tp_u32)y) * dt->width;
+                dt->codepoints[index] = ytick;
+            }
+
+            if (has_ynums) {
+                tp_i32 written = _tp_format_num(
+                    num_cstr, "%*.*g", TP_Y_AXIS_NUM_CHARS,
+                    yticks[i] - ytick_off
+                );
+                if (written <= 0 || written > TP_Y_AXIS_NUM_CHARS) { continue; }
+
+                tp_u32 draw_start = draw_num_start +
+                    (graphable.y + (tp_u32)y) * dt->width;
+
+                for (tp_i32 j = 0; j < written; j++) {
+                    dt->codepoints[draw_start + (tp_u32)j] = num_cstr[j];
+                }
+            }
+        }
+
+        if (has_ynums && ytick_off != 0.0) {
+            // +/- + x. + 10 digits + e+/-123 + '\0'
+            tp_u8 offset_str[1 + 2 + 10 + 5 + 1] = { 0 };
+            tp_i32 width = (tp_i32)_TP_MIN(sizeof(offset_str) - 1, graphable.w);
+
+            tp_i32 len = _tp_format_num(offset_str, "%+*.*e", width, ytick_off);
+            if (len > 0) {
+                tp_string8 str = {
+                    .str = offset_str,
+                    .size = (tp_u64)len
+                };
+
+                while (str.size > 0 && str.str[0] == ' ') {
+                    str.str++;
+                    str.size--;
+                }
+
+                tp_u32 draw_start = (drawable.x) + (drawable.y + 1) * dt->width;
+
+                for (tp_u64 i = 0; i < str.size; i++) {
+                    dt->codepoints[draw_start + i] = str.str[i];
+                }
+            }
+        }
+    }
+
+    _tp_arena_temp_end(temp_arena);
 
     context->raster_clear(dt, graphable);
 
