@@ -12,6 +12,9 @@
     TP_FATAL_ERROR - Takes an `const char*` error message upon fatal errors
     TP_WARN - Takes a `const char*` warning message on warnings
     TP_SNPRINTF - If you want to override libc's `snprintf`
+    TP_NO_STDINT - If you want to avoid including stdint.h>. If you define 
+        this, make sure that int8_t, int32_t, uint8_t, uint32_t, and uint64_t
+        are defined in the current namespace
 
     TP_X_AXIS_NUM_CHARS - Number of characters to use when displaying x axis 
         numbers (defaults to 9)
@@ -245,16 +248,17 @@ extern "C" {
 #define TP_MAX_SUBPLOT_COLS 4
 #define TP_MAX_SUBPLOTS (TP_MAX_SUBPLOT_ROWS * TP_MAX_SUBPLOT_COLS)
 
+#ifndef TP_NO_STDINT
 #include <stdint.h>
+#endif
 
 typedef int8_t tp_i8;
-typedef int16_t tp_i16;
 typedef int32_t tp_i32;
 typedef int64_t tp_i64;
 typedef uint8_t tp_u8;
-typedef uint16_t tp_u16;
 typedef uint32_t tp_u32;
 typedef uint64_t tp_u64;
+
 
 typedef tp_i8 tp_b8;
 typedef tp_i32 tp_b32;
